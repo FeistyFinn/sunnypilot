@@ -28,7 +28,9 @@ class ExcessiveActuationCheck:
     # CS.aEgo can be noisy to bumps in the road, transitioning from standstill, losing traction, etc.
     # longitudinal
     accel_calibrated = calibrated_pose.acceleration.x
-    self._long_engaged_counter = self._long_engaged_counter + 1 if sm['carControl'].longActive else 0
+    # longActive stays True through a gas override (see controlsd), so the engage buffer must reset on the override
+    # itself: that is exactly what stock sees (longActive drops while gas is pressed, the buffer re-arms on release).
+    self._long_engaged_counter = self._long_engaged_counter + 1 if sm['carControl'].longActive and not CS.gasPressed else 0
     excessive_long_actuation = self._long_engaged_counter > MIN_ENGAGE_BUFFER and (accel_calibrated > ACCEL_MAX * 2 or accel_calibrated < ACCEL_MIN * 2)
 
     # lateral
