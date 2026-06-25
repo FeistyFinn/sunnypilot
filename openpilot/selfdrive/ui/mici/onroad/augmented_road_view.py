@@ -336,7 +336,8 @@ class AugmentedRoadView(CameraView):
     super().close()
 
   def _switch_stream_if_needed(self, sm):
-    if sm['carParams'].openpilotLongitudinalControl and WIDE_CAM in self.available_streams:
+    # Wide cam at low speed under openpilot longitudinal (upstream), or independently via the user toggle
+    if (sm['carParams'].openpilotLongitudinalControl or ui_state.wide_cam_at_low_speed) and WIDE_CAM in self.available_streams:
       v_ego = sm['carState'].vEgo
       if v_ego < WIDE_CAM_MAX_SPEED:
         target = WIDE_CAM
