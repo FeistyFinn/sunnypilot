@@ -121,7 +121,6 @@ def initialize_params(params) -> list[dict[str, Any]]:
     "TeslaCoopSteering",
     "TeslaMadsScreenButton",
     "TeslaCoopSteeringInertiaJ",
-    "TeslaInfotainmentMadsToggleFingers",
   ])
 
   # toyota
