@@ -35,11 +35,17 @@ class TeslaSettings(BrandSettings):
     # (the on-car-confirmed fix for the N-finger controlsMismatchLateral storm), so a lower setting
     # also fires on higher-finger gestures such as map zoom and climate swipes. 5 is the count
     # validated on-car and is the default.
+    # Off is not merely "no gesture": with no way left to toggle MADS on a vehicle-bus car, Off re-enters
+    # the MADS-limited set (see get_mads_limited_brands), which forces Disengage-on-brake + UEM on and
+    # clears MadsMainCruiseAllowed. Those writes persist and are NOT restored by switching back to a
+    # finger count, so the warning is load-bearing -- do not trim it.
     mads_screen_button_desc = tr(
       "Use a multi-finger press on the infotainment screen as a MADS button. " +
       "The selected count is a minimum -- 3 Finger also triggers on 4- and 5-finger gestures, " +
       "so a higher setting avoids accidental toggles from map zoom or climate swipes. " +
-      "Off disables the gesture entirely."
+      "Off disables the gesture entirely. " +
+      "<b>Note: setting this to Off resets your MADS settings to their defaults and does not restore " +
+      "them if you turn the gesture back on.</b>"
     )
 
     enable_offroad_msg = tr("Enable \"Always Offroad\" in Device panel, or turn vehicle off to toggle.")

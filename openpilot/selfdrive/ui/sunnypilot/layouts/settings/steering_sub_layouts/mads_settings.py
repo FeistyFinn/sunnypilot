@@ -98,6 +98,8 @@ class MadsSettingsLayout(Widget):
     elif brand == "tesla":
       if ui_state.CP_SP is None or not ui_state.CP_SP.flags & TeslaFlagsSP.HAS_VEHICLE_BUS:
         return True
+      # Must mirror get_mads_limited_brands() in openpilot/sunnypilot/mads/helpers.py -- this is a
+      # hand-duplicated twin, not a call, so the two drift silently if only one is changed.
       screen_button = int(ui_state.params.get("TeslaMadsScreenButton", return_default=True))
       return screen_button == MadsScreenButtonType.OFF
     return False
