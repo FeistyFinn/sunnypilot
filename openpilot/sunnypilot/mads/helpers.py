@@ -27,6 +27,10 @@ def get_mads_limited_brands(CP: structs.CarParams, CP_SP: structs.CarParamsSP, p
   if CP.brand == 'tesla':
     if not CP_SP.flags & TeslaFlagsSP.HAS_VEHICLE_BUS:
       return True
+    # Selecting Off disables the screen-button gesture, which is the only way to toggle MADS on a
+    # vehicle-bus Tesla -- so Off has to re-enter the limited set, or the MADS settings stay visible
+    # with no way to toggle MADS at all. Keep this read INSIDE the tesla branch: rivian returns above,
+    # and test_rivian_forced_to_disengage asserts params.get is never called for it.
     screen_button = int(params.get("TeslaMadsScreenButton", return_default=True))
     return screen_button == MadsScreenButtonType.OFF
 

@@ -11,7 +11,7 @@ from openpilot.cereal import log, custom
 from opendbc.car import structs
 from openpilot.selfdrive.selfdrived.events import Events
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
-from openpilot.sunnypilot.mads.helpers import MadsSteeringModeOnBrake, read_steering_mode_param
+from openpilot.sunnypilot.mads.helpers import MadsSteeringModeOnBrake, read_steering_mode_param, set_car_specific_params
 from openpilot.sunnypilot.mads.mads import ModularAssistiveDrivingSystem
 from opendbc.sunnypilot.car.tesla.values import MadsScreenButtonType, TeslaFlagsSP
 from openpilot.common.test import OpenpilotTestCase
@@ -236,6 +236,7 @@ class TestBrandSteeringModeRestrictions(OpenpilotTestCase):
     CP_SP = structs.CarParamsSP()
     params = mocker.MagicMock()
     assert read_steering_mode_param(CP, CP_SP, params) == MadsSteeringModeOnBrake.DISENGAGE
+    # rivian must short-circuit before any param read -- keeps the screen-button lookup tesla-only
     params.get.assert_not_called()
 
   def test_tesla_without_vehicle_bus_forced_to_disengage(self, mocker):
@@ -259,6 +260,8 @@ class TestBrandSteeringModeRestrictions(OpenpilotTestCase):
     assert read_steering_mode_param(CP, CP_SP, params) == MadsSteeringModeOnBrake.REMAIN_ACTIVE
 
   def test_tesla_with_vehicle_bus_screen_button_off_forced_to_disengage(self, mocker):
+    """Off kills the only MADS toggle a vehicle-bus Tesla has, so it must re-enter the limited set --
+    otherwise the MADS settings stay visible with no way to toggle MADS at all."""
     CP = structs.CarParams()
     CP.brand = "tesla"
     CP_SP = structs.CarParamsSP()
@@ -275,3 +278,35 @@ class TestBrandSteeringModeRestrictions(OpenpilotTestCase):
     params = mocker.MagicMock()
     params.get = mocker.MagicMock(return_value=MadsSteeringModeOnBrake.REMAIN_ACTIVE)
     assert read_steering_mode_param(CP, CP_SP, params) == MadsSteeringModeOnBrake.REMAIN_ACTIVE
+
+
+class TestScreenButtonOffPersistsLimitedDefaults(OpenpilotTestCase):
+  """set_car_specific_params is the destructive half of the limited-brand treatment: it PERSISTS
+  MadsSteeringMode=DISENGAGE and UEM=on. For a vehicle-bus Tesla that now hinges on the screen-button
+  selection, and the writes are not undone by switching back to a finger count -- which is exactly what
+  the picker's description warns about. These tests pin that accepted behavior in both directions.
+  """
+
+  @staticmethod
+  def _tesla_with_vehicle_bus():
+    CP = structs.CarParams()
+    CP.brand = "tesla"
+    CP_SP = structs.CarParamsSP()
+    CP_SP.flags = TeslaFlagsSP.HAS_VEHICLE_BUS
+    return CP, CP_SP
+
+  def test_off_forces_and_persists_limited_defaults(self, mocker):
+    CP, CP_SP = self._tesla_with_vehicle_bus()
+    params = make_params_mock(mocker, {"TeslaMadsScreenButton": MadsScreenButtonType.OFF,
+                                       "MadsSteeringMode": MadsSteeringModeOnBrake.REMAIN_ACTIVE})
+    set_car_specific_params(CP, CP_SP, params)
+    params.put.assert_any_call("MadsSteeringMode", 2, block=True)
+    params.put_bool.assert_any_call("MadsUnifiedEngagementMode", True, block=True)
+
+  def test_finger_count_leaves_mads_settings_untouched(self, mocker):
+    CP, CP_SP = self._tesla_with_vehicle_bus()
+    params = make_params_mock(mocker, {"TeslaMadsScreenButton": MadsScreenButtonType.FIVE_FINGER,
+                                       "MadsSteeringMode": MadsSteeringModeOnBrake.REMAIN_ACTIVE})
+    set_car_specific_params(CP, CP_SP, params)
+    params.put.assert_not_called()
+    params.put_bool.assert_not_called()
