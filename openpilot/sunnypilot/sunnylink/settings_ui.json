@@ -66,12 +66,22 @@
                                 "equals": "tesla"
                               },
                               {
-                                "type": "not",
-                                "condition": {
-                                  "type": "capability",
-                                  "field": "tesla_has_vehicle_bus",
-                                  "equals": true
-                                }
+                                "type": "any",
+                                "conditions": [
+                                  {
+                                    "type": "not",
+                                    "condition": {
+                                      "type": "capability",
+                                      "field": "tesla_has_vehicle_bus",
+                                      "equals": true
+                                    }
+                                  },
+                                  {
+                                    "type": "param",
+                                    "key": "TeslaMadsScreenButton",
+                                    "equals": 0
+                                  }
+                                ]
                               }
                             ]
                           }
@@ -108,12 +118,22 @@
                                 "equals": "tesla"
                               },
                               {
-                                "type": "not",
-                                "condition": {
-                                  "type": "capability",
-                                  "field": "tesla_has_vehicle_bus",
-                                  "equals": true
-                                }
+                                "type": "any",
+                                "conditions": [
+                                  {
+                                    "type": "not",
+                                    "condition": {
+                                      "type": "capability",
+                                      "field": "tesla_has_vehicle_bus",
+                                      "equals": true
+                                    }
+                                  },
+                                  {
+                                    "type": "param",
+                                    "key": "TeslaMadsScreenButton",
+                                    "equals": 0
+                                  }
+                                ]
                               }
                             ]
                           }
@@ -151,12 +171,22 @@
                                     "equals": "tesla"
                                   },
                                   {
-                                    "type": "not",
-                                    "condition": {
-                                      "type": "capability",
-                                      "field": "tesla_has_vehicle_bus",
-                                      "equals": true
-                                    }
+                                    "type": "any",
+                                    "conditions": [
+                                      {
+                                        "type": "not",
+                                        "condition": {
+                                          "type": "capability",
+                                          "field": "tesla_has_vehicle_bus",
+                                          "equals": true
+                                        }
+                                      },
+                                      {
+                                        "type": "param",
+                                        "key": "TeslaMadsScreenButton",
+                                        "equals": 0
+                                      }
+                                    ]
                                   }
                                 ]
                               }
@@ -188,12 +218,22 @@
                                     "equals": "tesla"
                                   },
                                   {
-                                    "type": "not",
-                                    "condition": {
-                                      "type": "capability",
-                                      "field": "tesla_has_vehicle_bus",
-                                      "equals": true
-                                    }
+                                    "type": "any",
+                                    "conditions": [
+                                      {
+                                        "type": "not",
+                                        "condition": {
+                                          "type": "capability",
+                                          "field": "tesla_has_vehicle_bus",
+                                          "equals": true
+                                        }
+                                      },
+                                      {
+                                        "type": "param",
+                                        "key": "TeslaMadsScreenButton",
+                                        "equals": 0
+                                      }
+                                    ]
                                   }
                                 ]
                               }
@@ -2276,7 +2316,7 @@
           "key": "TeslaMadsScreenButton",
           "widget": "multiple_button",
           "title": "MADS Screen Button",
-          "description": "Use a multi-finger press on the infotainment screen as a MADS button. The selected count is a minimum -- 3 Finger also triggers on 4- and 5-finger gestures, so a higher setting avoids accidental toggles from map zoom or climate swipes. Off disables the gesture entirely.",
+          "description": "Use a multi-finger press on the infotainment screen as a MADS button. The selected count is a minimum -- 3 Finger also triggers on 4- and 5-finger gestures, so a higher setting avoids accidental toggles from map zoom or climate swipes. Off disables the gesture entirely. Note -- setting this to Off resets your MADS settings to their defaults and does not restore them if you turn the gesture back on.",
           "options": [
             {
               "value": 0,

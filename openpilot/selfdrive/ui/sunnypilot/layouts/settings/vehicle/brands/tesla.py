@@ -36,9 +36,10 @@ class TeslaSettings(BrandSettings):
     # also fires on higher-finger gestures such as map zoom and climate swipes. 5 is the count
     # validated on-car and is the default.
     # Off is not merely "no gesture": with no way left to toggle MADS on a vehicle-bus car, Off re-enters
-    # the MADS-limited set (see get_mads_limited_brands), which forces Disengage-on-brake + UEM on and
-    # clears MadsMainCruiseAllowed. Those writes persist and are NOT restored by switching back to a
-    # finger count, so the warning is load-bearing -- do not trim it.
+    # the MADS-limited set (see get_mads_limited_brands), which forces Disengage-on-brake + UEM on. Those
+    # writes persist and are NOT restored by switching back to a finger count, so the warning is
+    # load-bearing -- do not trim it. (MadsMainCruiseAllowed is cleared for every Tesla either way, so it
+    # is deliberately not attributed to Off.)
     mads_screen_button_desc = tr(
       "Use a multi-finger press on the infotainment screen as a MADS button. " +
       "The selected count is a minimum -- 3 Finger also triggers on 4- and 5-finger gestures, " +

@@ -31,10 +31,13 @@ macros:
     - type: not
       condition: {type: capability, field: device_type, equals: mici}
 
-  # Mirrors selfdrive/ui/sunnypilot/layouts/.../mads_settings.py:_mads_limited_settings()
-  # Rivian + Tesla-without-vehicle-bus get the limited MADS UI (3-toggle subset).
-  # On those platforms these toggles are disabled — full MADS settings are
-  # only writable on platforms NOT in the limited-set.
+  # Mirrors selfdrive/ui/sunnypilot/layouts/.../mads_settings.py:_mads_limited_settings(), which in turn
+  # mirrors sunnypilot/mads/helpers.py:get_mads_limited_brands(). THREE hand-duplicated copies of one
+  # predicate, none calling the others — so a change to any of them must be made to all three, or this
+  # remote page silently offers writes the device overwrites at the next car start.
+  # Limited (3-toggle subset, toggles disabled) = Rivian, or Tesla with no vehicle bus, or a vehicle-bus
+  # Tesla whose screen-button gesture is Off (TeslaMadsScreenButton == MadsScreenButtonType.OFF == 0),
+  # since Off removes the only means of toggling MADS on such a car.
   mads_full_platforms:
     - type: not
       condition:
@@ -44,11 +47,14 @@ macros:
           - type: all
             conditions:
               - {type: capability, field: brand, equals: tesla}
-              - type: not
-                condition: {type: capability, field: tesla_has_vehicle_bus, equals: true}
+              - type: any
+                conditions:
+                  - type: not
+                    condition: {type: capability, field: tesla_has_vehicle_bus, equals: true}
+                  - {type: param, key: TeslaMadsScreenButton, equals: 0}
 
   # Inverse of mads_full_platforms: present only on the limited platforms.
-  # Useful for "show this only on rivian/tesla-no-bus" toggles.
+  # Useful for "show this only on rivian/tesla-no-bus/tesla-screen-button-off" toggles.
   mads_limited_platforms:
     - type: any
       conditions:
@@ -56,8 +62,11 @@ macros:
         - type: all
           conditions:
             - {type: capability, field: brand, equals: tesla}
-            - type: not
-              condition: {type: capability, field: tesla_has_vehicle_bus, equals: true}
+            - type: any
+              conditions:
+                - type: not
+                  condition: {type: capability, field: tesla_has_vehicle_bus, equals: true}
+                - {type: param, key: TeslaMadsScreenButton, equals: 0}
 
   # Hide on sunnypilot release branches (is_release is hardcoded False everywhere; is_sp_release is the active gate).
   release_branches_hide:
