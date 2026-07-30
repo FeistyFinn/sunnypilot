@@ -303,10 +303,21 @@ class TestScreenButtonOffPersistsLimitedDefaults(OpenpilotTestCase):
     params.put.assert_any_call("MadsSteeringMode", 2, block=True)
     params.put_bool.assert_any_call("MadsUnifiedEngagementMode", True, block=True)
 
-  def test_finger_count_leaves_mads_settings_untouched(self, mocker):
+  def test_finger_count_does_not_force_the_limited_defaults(self, mocker):
     CP, CP_SP = self._tesla_with_vehicle_bus()
     params = make_params_mock(mocker, {"TeslaMadsScreenButton": MadsScreenButtonType.FIVE_FINGER,
                                        "MadsSteeringMode": MadsSteeringModeOnBrake.REMAIN_ACTIVE})
     set_car_specific_params(CP, CP_SP, params)
     params.put.assert_not_called()
     params.put_bool.assert_not_called()
+
+  @parameterized.expand([MadsScreenButtonType.OFF, MadsScreenButtonType.FIVE_FINGER], names=["screen_button"])
+  def test_main_cruise_cleared_regardless_of_selection(self, mocker, screen_button):
+    """MadsMainCruiseAllowed is cleared for every brand in MADS_NO_ACC_MAIN_BUTTON, OUTSIDE the
+    limited-set check -- so it is NOT something the screen-button selection controls. Pinned here
+    because it is easy to misread as part of the Off behavior and then over-state it to the user."""
+    CP, CP_SP = self._tesla_with_vehicle_bus()
+    params = make_params_mock(mocker, {"TeslaMadsScreenButton": screen_button,
+                                       "MadsSteeringMode": MadsSteeringModeOnBrake.REMAIN_ACTIVE})
+    set_car_specific_params(CP, CP_SP, params)
+    params.remove.assert_called_once_with("MadsMainCruiseAllowed")
