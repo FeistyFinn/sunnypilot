@@ -95,8 +95,8 @@ class VisualsLayout(Widget):
       ),
       "WideCameraAtLowSpeed": (
         lambda: tr("Wide Camera at Low Speed"),
-        tr("Show the wide-angle camera view on the driving screen at low speed, " +
-           "without needing Experimental Mode."),
+        tr("Show the wide-angle camera view on the driving screen at low speed. " +
+           "It already switches automatically under openpilot longitudinal control; this also enables it with stock longitudinal."),
         None,
       ),
     }

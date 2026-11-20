@@ -104,13 +104,13 @@ def build_messages(coop: dict) -> tuple[dict, dict]:
   rs.leadOne.status = False
   msgs["radarState"] = evt.as_reader().radarState
 
-  evt, lp = _reader("liveParameters")
+  evt, lp = _reader("vehicleParameters")
   lp.roll = 0.0
-  msgs["liveParameters"] = evt.as_reader().liveParameters
-  valid["liveParameters"] = True
+  msgs["vehicleParameters"] = evt.as_reader().vehicleParameters
+  valid["vehicleParameters"] = True
 
   # Present but invalid -> renderer skips these branches.
-  for svc in ("liveTorqueParameters", "gpsLocation", "gpsLocationExternal"):
+  for svc in ("lateralTorqueParameters", "gpsLocation", "gpsLocationExternal"):
     evt, _ = _reader(svc)
     msgs[svc] = getattr(evt.as_reader(), svc)
     valid[svc] = False
