@@ -7,6 +7,7 @@ See the LICENSE.md file in the root directory for more details.
 Unit tests for the VTB inertia-comp fit-readiness logic. Tests the pure (GL-free) helpers in
 developer_ui/vtb_fit.py against the offline fit's id_mask so the live meter stays faithful.
 """
+import unittest
 from types import SimpleNamespace
 
 from openpilot.selfdrive.ui.sunnypilot.onroad.developer_ui.vtb_fit import (
@@ -26,7 +27,7 @@ def _car(steeringPressed=False, steeringTorque=0.1):
   return SimpleNamespace(steeringPressed=steeringPressed, steeringTorque=steeringTorque)
 
 
-class TestSampleQualifies:
+class TestSampleQualifies(unittest.TestCase):
   def test_hands_off_excited_qualifies(self):
     # The intended case: coop active, hands off, low torque, strong wheel acceleration.
     assert vtb_sample_qualifies(_coop(alphaFilt=8.0), _car(steeringPressed=False, steeringTorque=0.1))
@@ -55,7 +56,7 @@ class TestSampleQualifies:
     assert vtb_sample_qualifies(_coop(alphaFilt=-(VTB_ALPHA_FLOOR + 0.01)), _car())
 
 
-class TestFitStatus:
+class TestFitStatus(unittest.TestCase):
   def test_gathering_below_threshold(self):
     assert vtb_fit_status(_coop(tauInertia=0.6, alphaFilt=8.0), n=VTB_FIT_SAMPLES - 1) == "gathering"
 

@@ -28,7 +28,10 @@ concurrency:
 env:
   CI: 1
   PYTHONPATH: ${{ github.workspace }}
-  PYTEST: pytest --continue-on-collection-errors --durations=0 -n logical
+  # Mirrors upstream tests.yaml: skip the ~800 MB chestnut big model in every `git lfs pull`.
+  GIT_CONFIG_COUNT: 1
+  GIT_CONFIG_KEY_0: lfs.fetchexclude
+  GIT_CONFIG_VALUE_0: openpilot/selfdrive/modeld/models/big_driving_tinygrad.pkl
 
 jobs:
   lint:
@@ -85,14 +88,15 @@ jobs:
       # -lGLESv2 -lEGL, which stock GitHub runners do not ship (comma's Namespace runners do).
       - name: Install raylib headless dependencies
         run: sudo apt-get install -y --no-install-recommends libgles2 libegl1
+      # Upstream removed pytest (ac4ab9a9b8, #38387): tools/test_runner.py collects unittest.TestCase
+      # classes only. A bare `def test_*` or a plain `class TestX:` now loads with ZERO tests and no
+      # error, so a VTB test that drifts back to pytest style silently drops out of this job rather
+      # than failing it. There is no `slow` marker any more -- this is the whole suite, as upstream runs it.
       - name: Run unit tests
-        timeout-minutes: 20
+        timeout-minutes: 30
         env:
           RAYLIB_BACKEND: headless
-        run: |
-          # Pre-compile Python bytecode so each pytest worker doesn't need to
-          $PYTEST --collect-only -m 'not slow' -qq
-          MAX_EXAMPLES=1 $PYTEST -m 'not slow'
+        run: tools/op.sh test
 
   tesla_safety:
     name: tesla safety
@@ -107,11 +111,12 @@ jobs:
       # superproject pytest config; libsafety compiles safety.c via cc,
       # no scons needed.
       #
-      # BOTH paths are required. opendbc/safety/tests/ alone misses
+      # ALL THREE paths are required. opendbc/safety/tests/ alone misses
       # opendbc/sunnypilot/car/tesla/tests/test_carstate_ext.py — the openpilot-side twin of the
       # MADS `data[3] >=` divergence. A flag rename breaks that file at COLLECTION time, which
       # reads as "no tests ran" rather than a failure, so the narrow form silently stops
-      # guarding the storm fix.
+      # guarding the storm fix. opendbc/car/tesla/tests/ holds test_rcm_inertial2.py (our RCM_inertial2
+      # signal defs), which no path covered before 2026-11-20.
       - name: Run opendbc safety + Tesla suites
         timeout-minutes: 10
         working-directory: opendbc_repo
@@ -119,7 +124,8 @@ jobs:
           uv venv
           uv pip install -e . numpy cffi pytest pytest-xdist
           PYTHONPATH=$(pwd) .venv/bin/python -m pytest \
-            opendbc/safety/tests/ opendbc/sunnypilot/car/tesla/tests/ -c /dev/null --noconftest -q
+            opendbc/safety/tests/ opendbc/sunnypilot/car/tesla/tests/ opendbc/car/tesla/tests/ \
+            -c /dev/null --noconftest -q
 
   panda_build:
     name: panda firmware build
