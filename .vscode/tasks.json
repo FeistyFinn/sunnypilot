@@ -22,16 +22,16 @@
       "command": "./tools/op.sh test",
       "group": "test",
       "problemMatcher": [],
-      "detail": "full pytest suite (add -m 'not slow' interactively to skip slow)"
+      "detail": "full unittest suite via tools/test_runner.py (upstream removed pytest)"
     },
     {
       "label": "opendbc: Tesla safety (VTB gate)",
       "type": "shell",
-      "command": "PYTHONPATH=\"$PWD\" .venv/bin/python -m pytest opendbc/safety/tests/test_tesla.py -c /dev/null --noconftest -q",
+      "command": "PYTHONPATH=\"$PWD\" .venv/bin/python -m pytest opendbc/safety/tests/ opendbc/sunnypilot/car/tesla/tests/ opendbc/car/tesla/tests/ -c /dev/null --noconftest -q",
       "options": { "cwd": "${workspaceFolder}/opendbc_repo" },
       "group": "test",
       "problemMatcher": [],
-      "detail": "The safety gate for any steering / long-on-gas change — must stay green"
+      "detail": "The safety gate for any steering / long-on-gas change — must stay green (all three paths; test_tesla.py alone misses test_carstate_ext.py)"
     }
   ]
 }
