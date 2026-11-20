@@ -34,7 +34,8 @@ subtle one on the highway, with no gain tables to maintain.
 ## 🚀 Enabling it
 
 1. **Settings → Vehicle → Tesla → Cooperative Steering** (the toggle is editable **offroad only**).
-2. Optionally set **MADS Screen Button** (Off / 3 / 4 / 5 fingers; default 5 fingers). This setting
+2. Optionally set **MADS Screen Button** (Off / 3 / 4 / 5 fingers; default Off, **5 recommended** — the count
+   is a minimum, so 3 also fires on map-zoom and climate gestures). This setting
    only appears on cars wired with the deprecated Tesla harness.
 3. The setting is read at car-init, so it takes effect on the **next ignition / drive cycle**.
 

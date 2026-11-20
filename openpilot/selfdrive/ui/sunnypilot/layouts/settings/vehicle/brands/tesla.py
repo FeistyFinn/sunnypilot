@@ -34,7 +34,8 @@ class TeslaSettings(BrandSettings):
     # The count is a FLOOR, not an exact match: this fork's panda hook grants on `touch points >= N`
     # (the on-car-confirmed fix for the N-finger controlsMismatchLateral storm), so a lower setting
     # also fires on higher-finger gestures such as map zoom and climate swipes. 5 is the count
-    # validated on-car and is the default.
+    # validated on-car. The default is upstream's Off; installs that predate the param are seeded
+    # 3-finger by params_migration -- with `>=`, that floor also accepts 4- and 5-finger gestures.
     # Off is not merely "no gesture": with no way left to toggle MADS on a vehicle-bus car, Off re-enters
     # the MADS-limited set (see get_mads_limited_brands), which forces Disengage-on-brake + UEM on. Those
     # writes persist and are NOT restored by switching back to a finger count, so the warning is
