@@ -1,13 +1,13 @@
 """
 ExcessiveActuationCheck with longitudinal control kept active through a gas override.
 
-controlsd keeps CC.longActive True while the driver presses the gas (dzid26's "Long control active
-on gas override"). Upstream's long-engaged buffer (#39384) assumed longActive drops on override, so the
-merge resets the buffer on the override itself. These tests pin that the check behaves exactly as it
-does on stock, where longActive is False while gas is pressed:
-  - no longitudinal verdict while gas is pressed, whatever the measured acceleration;
-  - after release, the 1 s engage buffer re-arms before a verdict is possible;
-  - with no gas, both the +accel and -accel limits still trip after the buffer.
+On a Tesla, controlsd keeps CC.longActive True while the driver presses the gas (dzid26's "Long control
+active on gas override") and the panda keeps accepting openpilot's accel (longitudinal_allowed_on_gas).
+Upstream's long-engaged buffer (#39384) assumed longActive drops on override. These tests pin the merge:
+  - the +accel limit is the driver's while gas is pressed: no +accel verdict then, and its 1 s buffer re-arms
+    after release;
+  - the DECEL limit stays armed through the override (openpilot is still commanding accel), as before the sync;
+  - with no gas, both limits trip after the engage buffer.
 A false positive here latches the PERSISTENT Offroad_ExcessiveActuation alert, so over-triggering matters.
 """
 import unittest
@@ -58,19 +58,23 @@ class TestExcessiveActuationGasOverride(unittest.TestCase):
     check = ExcessiveActuationCheck()
     assert ExcessiveActuationType.LONGITUDINAL in self._run(check, TRIP_FRAMES, ACCEL_MAX * 2 + 1.0)
 
-  def test_no_verdict_while_gas_pressed(self):
-    # Driver flooring it (or braking hard against it): stock never judges long actuation here.
-    for accel in (ACCEL_MAX * 2 + 1.0, ACCEL_MIN * 2 - 1.0):
-      with self.subTest(accel=accel):
-        check = ExcessiveActuationCheck()
-        self.assertTrue(all(v is None for v in self._run(check, TRIP_FRAMES * 3, accel, gas_pressed=True)))
-
-  def test_buffer_rearms_after_gas_release(self):
+  def test_no_accel_verdict_while_gas_pressed(self):
+    # Driver flooring it: the +accel is the driver's, not openpilot's.
     check = ExcessiveActuationCheck()
-    # Long engaged well past the buffer, then a gas override, then release into an excessive decel.
+    self.assertTrue(all(v is None for v in self._run(check, TRIP_FRAMES * 3, ACCEL_MAX * 2 + 1.0, gas_pressed=True)))
+
+  def test_decel_limit_stays_armed_through_gas_override(self):
+    # openpilot's accel is still transmitted during the override on a Tesla, so an excessive decel is still its.
+    check = ExcessiveActuationCheck()
+    verdicts = self._run(check, TRIP_FRAMES, ACCEL_MIN * 2 - 1.0, gas_pressed=True)
+    assert ExcessiveActuationType.LONGITUDINAL in verdicts
+
+  def test_accel_buffer_rearms_after_gas_release(self):
+    check = ExcessiveActuationCheck()
+    # Long engaged well past the buffer, then a gas override, then release into an excessive +accel.
     self._run(check, MIN_ENGAGE_BUFFER * 2, 0.0)
     self._run(check, 50, 1.0, gas_pressed=True)
-    verdicts = self._run(check, TRIP_FRAMES, ACCEL_MIN * 2 - 1.0)
+    verdicts = self._run(check, TRIP_FRAMES, ACCEL_MAX * 2 + 1.0)
     first = next(i for i, v in enumerate(verdicts) if v is not None)
     # Without the re-arm this would trip after MIN_EXCESSIVE_ACTUATION_COUNT frames, not after the buffer.
     self.assertGreater(first, MIN_ENGAGE_BUFFER + MIN_EXCESSIVE_ACTUATION_COUNT - 1)
