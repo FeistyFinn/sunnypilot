@@ -245,6 +245,7 @@ class TestRender(StripTestCase):
       self.strip.render(vtb_strip.rl.Rectangle(0.0, 0.0, 275.0, 240.0))
     bg.assert_not_called()
     text.assert_not_called()
+    self.assertEqual(self.strip._alpha_filter.x, 0.0)  # no hidden fade-in that would pop in when the view widens
 
   def test_yields_while_top_of_screen_is_taken(self):
     self.frame(_sm(_coop(active=True)))
