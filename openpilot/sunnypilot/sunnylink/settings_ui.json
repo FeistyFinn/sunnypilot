@@ -1498,6 +1498,12 @@
                   "equals": true
                 }
               ]
+            },
+            {
+              "key": "WideCameraAtLowSpeed",
+              "widget": "toggle",
+              "title": "Wide Camera at Low Speed",
+              "description": "Show the wide-angle camera view on the driving screen at low speed. It already switches automatically under sunnypilot longitudinal control; this also enables it with stock longitudinal."
             }
           ]
         },
@@ -2305,7 +2311,9 @@
         {
           "key": "TeslaCoopSteering",
           "widget": "toggle",
+          "needs_onroad_cycle": true,
           "title": "Cooperative Steering (Beta)",
+          "description": "Converts light steering-wheel input into a small change of the steering angle, so you can nudge the car's position without disengaging. The faster you go, the stiffer the steering gets, and a firm or sudden turn of the wheel still disengages steering. Takes effect at the start of the next drive.",
           "enablement": [
             {
               "type": "offroad_only"
@@ -2313,10 +2321,37 @@
           ]
         },
         {
+          "key": "TeslaCoopSteeringInertiaJ",
+          "widget": "option",
+          "needs_onroad_cycle": true,
+          "title": "Cooperative Steering Inertia (Shadow)",
+          "description": "Steering-wheel inertia constant for the cooperative-steering inertia feed-forward. Shadow only -- the feed-forward is computed and logged for tuning but never changes the steering command. Default 0.08; set the value an inertia fit recommends. Takes effect at the start of the next drive.",
+          "min": 0.05,
+          "max": 0.15,
+          "step": 0.005,
+          "unit": "kg\u00b7m\u00b2",
+          "enablement": [
+            {
+              "type": "offroad_only"
+            },
+            {
+              "type": "param",
+              "key": "ShowAdvancedControls",
+              "equals": true
+            },
+            {
+              "type": "param",
+              "key": "TeslaCoopSteering",
+              "equals": true
+            }
+          ]
+        },
+        {
           "key": "TeslaMadsScreenButton",
           "widget": "multiple_button",
+          "needs_onroad_cycle": true,
           "title": "MADS Screen Button",
-          "description": "Use a multi-finger press on the infotainment screen as a MADS button. The selected count is a minimum -- 3 Finger also triggers on 4- and 5-finger gestures, so a higher setting avoids accidental toggles from map zoom or climate swipes. Off disables the gesture entirely. Note -- setting this to Off resets your MADS settings to their defaults and does not restore them if you turn the gesture back on.",
+          "description": "Use a multi-finger press on the car's touchscreen as the MADS button. The count is a minimum -- 3 Finger also triggers on 4- and 5-finger presses, so a higher setting avoids accidental toggles from map zooms or climate swipes. Off disables the gesture. Takes effect at the start of the next drive. Note -- with Off there is no other way to toggle MADS, so the next drive also forces Steering Mode on Brake to Disengage and Unified Engagement Mode on, and picking a finger count again does not restore your previous MADS settings.",
           "options": [
             {
               "value": 0,
@@ -2345,6 +2380,19 @@
           "enablement": [
             {
               "type": "offroad_only"
+            }
+          ]
+        },
+        {
+          "key": "TeslaVtbHud",
+          "widget": "toggle",
+          "title": "VTB / MADS Status Strip",
+          "description": "Shows a small VTB readout on the comma 4 driving screen once cooperative steering has engaged in a drive -- the coop and inertia mode, the inertia constant J, inertia-fit progress, and the MADS finger minimum in effect. Display only; it never changes how the car drives.",
+          "visibility": [
+            {
+              "type": "capability",
+              "field": "device_type",
+              "equals": "mici"
             }
           ]
         }

@@ -51,15 +51,46 @@ sections:
   title: Tesla Settings
   description: ''
   items:
+  # TeslaCoopSteering, TeslaCoopSteeringInertiaJ and TeslaMadsScreenButton are read ONCE per drive, at car start
+  # (into CarParamsSP flags and the panda safetyParam), so a write lands at the next offroad->onroad transition.
+  # The device never fires a remote cycle: sunnylinkd drops OnroadCycleRequested (BLOCKED_PARAMS), so
+  # needs_onroad_cycle here is only the frontend's "applies after a restart" badge. Locked by
+  # tests/test_remote_write_safety.py -- read it before relaxing any offroad gate below.
   - key: TeslaCoopSteering
     widget: toggle
+    needs_onroad_cycle: true
     title: Cooperative Steering (Beta)
+    description: Converts light steering-wheel input into a small change of the steering angle, so you can nudge the
+      car's position without disengaging. The faster you go, the stiffer the steering gets, and a firm or sudden turn
+      of the wheel still disengages steering. Takes effect at the start of the next drive.
     enablement:
     - $ref: '#/macros/offroad'
+  - key: TeslaCoopSteeringInertiaJ
+    widget: option
+    needs_onroad_cycle: true
+    title: Cooperative Steering Inertia (Shadow)
+    description: Steering-wheel inertia constant for the cooperative-steering inertia feed-forward. Shadow only -- the
+      feed-forward is computed and logged for tuning but never changes the steering command. Default 0.08; set the
+      value an inertia fit recommends. Takes effect at the start of the next drive.
+    min: 0.05
+    max: 0.15
+    step: 0.005
+    unit: kg·m²
+    enablement:
+    - $ref: '#/macros/offroad'
+    - $ref: '#/macros/advanced_only'
+    - type: param
+      key: TeslaCoopSteering
+      equals: true
   - key: TeslaMadsScreenButton
     widget: multiple_button
+    needs_onroad_cycle: true
     title: MADS Screen Button
-    description: Use a multi-finger press on the infotainment screen as a MADS button. The selected count is a minimum -- 3 Finger also triggers on 4- and 5-finger gestures, so a higher setting avoids accidental toggles from map zoom or climate swipes. Off disables the gesture entirely. Note -- setting this to Off resets your MADS settings to their defaults and does not restore them if you turn the gesture back on.
+    description: Use a multi-finger press on the car's touchscreen as the MADS button. The count is a minimum -- 3
+      Finger also triggers on 4- and 5-finger presses, so a higher setting avoids accidental toggles from map zooms or
+      climate swipes. Off disables the gesture. Takes effect at the start of the next drive. Note -- with Off there is
+      no other way to toggle MADS, so the next drive also forces Steering Mode on Brake to Disengage and Unified
+      Engagement Mode on, and picking a finger count again does not restore your previous MADS settings.
     options:
     - value: 0
       label: 'Off'
@@ -75,6 +106,16 @@ sections:
       equals: true
     enablement:
     - $ref: '#/macros/offroad'
+  - key: TeslaVtbHud
+    widget: toggle
+    title: VTB / MADS Status Strip
+    description: Shows a small VTB readout on the comma 4 driving screen once cooperative steering has engaged in a
+      drive -- the coop and inertia mode, the inertia constant J, inertia-fit progress, and the MADS finger minimum in
+      effect. Display only; it never changes how the car drives.
+    visibility:
+    - type: capability
+      field: device_type
+      equals: mici
 - id: toyota
   title: Toyota / Lexus Settings
   description: ''
