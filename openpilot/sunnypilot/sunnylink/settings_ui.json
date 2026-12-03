@@ -1671,7 +1671,13 @@
             {
               "key": "OffroadMode",
               "widget": "toggle",
-              "title": "Force Offroad Mode"
+              "title": "Force Offroad Mode",
+              "description": "Not available while engaged -- forcing offroad mid-drive would stop openpilot, and its steering, at once.",
+              "enablement": [
+                {
+                  "type": "not_engaged"
+                }
+              ]
             },
             {
               "key": "DeviceBootMode",
@@ -2387,7 +2393,7 @@
           "key": "TeslaVtbHud",
           "widget": "toggle",
           "title": "VTB / MADS Status Strip",
-          "description": "Shows a small VTB readout on the comma 4 driving screen once cooperative steering has engaged in a drive -- the coop and inertia mode, the inertia constant J, inertia-fit progress, and the MADS finger minimum in effect. Display only; it never changes how the car drives.",
+          "description": "Shows a small VTB readout on the comma 4 driving screen on drives with cooperative steering enabled -- the coop and inertia mode (SHADOW = enabled, feed-forward logged only), the inertia constant J, inertia-fit progress, and the MADS finger minimum in effect. Display only; it never changes how the car drives.",
           "visibility": [
             {
               "type": "capability",

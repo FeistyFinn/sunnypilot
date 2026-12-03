@@ -53,8 +53,9 @@ sections:
   items:
   # TeslaCoopSteering, TeslaCoopSteeringInertiaJ and TeslaMadsScreenButton are read ONCE per drive, at car start
   # (into CarParamsSP flags and the panda safetyParam), so a write lands at the next offroad->onroad transition.
-  # The device never fires a remote cycle: sunnylinkd drops OnroadCycleRequested (BLOCKED_PARAMS), so
-  # needs_onroad_cycle here is only the frontend's "applies after a restart" badge. Locked by
+  # sunnylinkd drops OnroadCycleRequested (BLOCKED_PARAMS), so needs_onroad_cycle here is only the frontend's
+  # "applies after a restart" badge, never a remote cycle. (A remote OffroadMode write CAN still force the device
+  # offroad mid-drive -- the device does not refuse it; device.yaml grays it while engaged.) Locked by
   # tests/test_remote_write_safety.py -- read it before relaxing any offroad gate below.
   - key: TeslaCoopSteering
     widget: toggle
@@ -109,9 +110,9 @@ sections:
   - key: TeslaVtbHud
     widget: toggle
     title: VTB / MADS Status Strip
-    description: Shows a small VTB readout on the comma 4 driving screen once cooperative steering has engaged in a
-      drive -- the coop and inertia mode, the inertia constant J, inertia-fit progress, and the MADS finger minimum in
-      effect. Display only; it never changes how the car drives.
+    description: Shows a small VTB readout on the comma 4 driving screen on drives with cooperative steering enabled
+      -- the coop and inertia mode (SHADOW = enabled, feed-forward logged only), the inertia constant J, inertia-fit
+      progress, and the MADS finger minimum in effect. Display only; it never changes how the car drives.
     visibility:
     - type: capability
       field: device_type

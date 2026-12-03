@@ -44,6 +44,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import yaml
+
 import opendbc
 import openpilot
 import openpilot.cereal.messaging as messaging
@@ -262,6 +264,16 @@ class TestRemoteCyclePremise(OpenpilotTestCase):
     needs_onroad_cycle decision in settings_ui_src/pages/vehicle.yaml before it ships."""
     keys = {k.decode() for k in Params().all_keys() if b"OnroadCycle" in k}
     assert keys == {"OnroadCycleRequested"}
+
+  def test_force_offroad_is_grayed_while_engaged(self):
+    """OffroadMode is NOT a cycle request but has the same effect: hardwared drops onroad on its next tick, and
+    sunnylinkd does not refuse the key while driving (it is not in BLOCKED_PARAMS). The device's own button refuses
+    while engaged, so the remote page must at least gray it out while engaged."""
+    assert "OffroadMode" not in sunnylinkd.BLOCKED_PARAMS, "now refused device-side: tighten this test"
+    page = yaml.safe_load((Path(openpilot.__file__).parent / "sunnypilot/sunnylink/settings_ui_src/pages/device.yaml").read_text())
+    items = [i for sec in page.get("sections", []) for i in sec.get("items", [])] + page.get("items", [])
+    item = next(i for i in items if i.get("key") == "OffroadMode")
+    assert {"$ref": "#/macros/not_engaged"} in item.get("enablement", []), "Force Offroad must be grayed while engaged"
 
   def test_backup_restore_never_runs_onroad(self):
     """The restore path (backups/manager.py _apply_config) also writes these BACKUP params, but only offroad."""
