@@ -64,6 +64,11 @@ sections:
     - $ref: '#/macros/hide_on_mici'
     enablement:
     - $ref: '#/macros/longitudinal'
+  - key: WideCameraAtLowSpeed
+    widget: toggle
+    title: Wide Camera at Low Speed
+    description: Show the wide-angle camera view on the driving screen at low speed. It already switches automatically
+      under sunnypilot longitudinal control; this also enables it with stock longitudinal.
 - id: developer_ui
   title: Developer UI Info
   description: Speedometer and debug display options
