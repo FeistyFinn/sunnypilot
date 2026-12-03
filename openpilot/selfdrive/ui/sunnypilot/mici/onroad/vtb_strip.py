@@ -167,7 +167,10 @@ class VtbHudStrip:
     height = len(rows) * row_h + (len(rows) - 1) * ROW_GAP + 2 * PAD_Y
     x = rect.x + rect.width - RIGHT_INSET - width
     if x < rect.x + MIN_LEFT_CLEARANCE:
-      return  # camera view too narrow (navigation shown): it would clip and sit under the DMoji
+      # camera view too narrow (navigation shown): it would clip and sit under the DMoji. Drop the fade to 0 so the
+      # strip fades back in when the view widens instead of popping in (e.g. over an alert that hid navigation).
+      self._alpha_filter.x = 0.0
+      return
     y = rect.y + TOP_INSET
 
     def faded(color: rl.Color) -> rl.Color:
