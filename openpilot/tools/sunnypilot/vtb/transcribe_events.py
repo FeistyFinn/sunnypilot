@@ -30,9 +30,15 @@ Events (one JSON object per line, in timeline order):
 Each carries `t` (seconds from the route's first logged message, matching live_watch's clock) and
 `mono` (raw logMonoTime ns, for exact ordering / cross-segment joins).
 
+Provenance: each events.meta.json also records the route's device + software (initData deviceType /
+dongleId / gitRemote / gitBranch, and which sunnypilot services were logged -- logio.route_provenance)
+plus `mads_monitor`: False when the MADS services were never all alive. A stock-openpilot route
+therefore reads as "NO DATA", never as a clean MADS run with zero storms.
+
 Usage (OFFLINE, on the Mac -- never on a moving comma):
   .venv/bin/python openpilot/tools/sunnypilot/vtb/transcribe_events.py --routes ROUTE_ID
-  .venv/bin/python openpilot/tools/sunnypilot/vtb/transcribe_events.py --all          # backfill every local drive
+  .venv/bin/python openpilot/tools/sunnypilot/vtb/transcribe_events.py --all          # every profile root
+  .venv/bin/python openpilot/tools/sunnypilot/vtb/transcribe_events.py --all --device <name>   # one device
   .venv/bin/python openpilot/tools/sunnypilot/vtb/transcribe_events.py --routes <r> --force   # re-transcribe
 """
 from __future__ import annotations
@@ -61,7 +67,7 @@ from openpilot.tools.sunnypilot.vtb.mads_events import MadsEventDetector, MADS_S
 from openpilot.tools.sunnypilot.vtb.live_watch import vtb_sample_qualifies, resolve_replay
 from openpilot.tools.sunnypilot.vtb.vtb_constants import DEADZONE_NM, FF_ON_NM, FF_OFF_NM, GUARD_EPS
 
-SCHEMA_VERSION = 1   # events.jsonl sidecar schema (independent of logio's signals.npz schema)
+SCHEMA_VERSION = 2   # events.jsonl sidecar schema (independent of logio's signals.npz schema); 2 = + provenance
 _MADS = set(MADS_SERVICES)
 
 
@@ -117,15 +123,18 @@ def _write_sidecar(seg_dir: str, rlog: str, events: list[dict], extra: dict) -> 
   os.replace(mp_tmp, _meta_path(seg_dir))
 
 
-def transcribe_route(route: str, force: bool = False) -> dict:
+def transcribe_route(route: str, force: bool = False, device: str | None = None) -> dict:
   """Transcribe every segment of one route in a single continuous pass (detector + edge state persist
   across segments, so boundary-spanning storms/sessions aren't double-counted), writing one
   events.jsonl per segment. Idempotent at the route level: skips iff every segment is already current."""
-  paths = resolve_replay(route)          # sorted rlog.zst paths (route name, seg dir, or explicit file)
+  paths = resolve_replay(route, device)  # sorted rlog.zst paths (route name, seg dir, or explicit file)
   if not paths:
     raise SystemExit(f"no rlog.zst found for {route}")
   if not force and all(_seg_current(p) for p in paths):
     return {"route": route, "skipped": True, "n_segs": len(paths)}
+  prov = logio.route_provenance(paths)
+  prov_warn = logio.provenance_warning(paths, prov)
+  dev_name = logio.device_of(paths[0])
 
   det = MadsEventDetector()              # persists across the route's segments
   seen: set[str] = set()                 # MADS all-alive gate (mirrors run_replay's all(alive) guard)
@@ -268,18 +277,20 @@ def transcribe_route(route: str, force: bool = False) -> dict:
                "j_used": sorted(j_used),
                "mads": {**seg_mads, "lkas_taps": seg_lkas}}
     events.append(summary)
-    _write_sidecar(sd, rlog, events, {"route": route, "seg": os.path.basename(sd)})
+    _write_sidecar(sd, rlog, events, {"route": route, "seg": os.path.basename(sd), "device": dev_name,
+                                      "provenance": prov, "mads_monitor": _MADS <= seen})
 
     tot_events += len(events)
     tot_storms += seg_mads["storms"]
     tot_guard += g_viol
 
   return {"route": route, "skipped": False, "n_segs": len(paths),
-          "events": tot_events, "storms": tot_storms, "guard": tot_guard}
+          "events": tot_events, "storms": tot_storms, "guard": tot_guard,
+          "mads_monitor": _MADS <= seen, "provenance": prov, "warning": prov_warn}
 
 
-def local_routes() -> list[str]:
-  return logio.list_local_routes()
+def local_routes(device: str | None = None) -> list[str]:
+  return logio.list_local_routes(device=device)
 
 
 def main() -> int:
@@ -287,6 +298,7 @@ def main() -> int:
   ap.add_argument("--routes", nargs="*", default=None, help="route names / seg dirs / rlog paths to transcribe")
   ap.add_argument("--all", action="store_true", help="transcribe every local drive (backfill)")
   ap.add_argument("--force", action="store_true", help="re-transcribe even if the sidecar is up-to-date")
+  ap.add_argument("--device", default=None, help="device profile whose log root to use (default: every profile root)")
   args = ap.parse_args()
 
   # SAFETY: this decodes every segment (CPU-heavy). Never let it run on a MOVING comma -> commIssue.
@@ -303,7 +315,7 @@ def main() -> int:
     pass
 
   if args.all:
-    routes = local_routes()
+    routes = local_routes(args.device)
   elif args.routes:
     routes = args.routes
   else:
@@ -314,7 +326,7 @@ def main() -> int:
   n_done = n_skip = n_err = 0
   for route in routes:
     try:
-      r = transcribe_route(route, force=args.force)
+      r = transcribe_route(route, force=args.force, device=args.device)
     except (SystemExit, Exception) as e:           # one bad/corrupt route must not abort an --all run
       print(f"{route}: SKIP -- {e}", flush=True)
       n_err += 1
@@ -323,8 +335,13 @@ def main() -> int:
       print(f"{route}: up-to-date ({r['n_segs']} segs) -- skipped (use --force to redo)", flush=True)
       n_skip += 1
     else:
-      print(f"{route}: {r['n_segs']} seg(s), {r['events']} events, {r['storms']} storms, " +
-            f"{r['guard']} guard-violations", flush=True)
+      line = (f"{route}: {r['n_segs']} seg(s), {r['events']} events, {r['storms']} storms, " +
+              f"{r['guard']} guard-violations")
+      if not r["mads_monitor"]:
+        line += f"  [MADS NO DATA: {logio.describe_provenance(r['provenance'])}]"
+      print(line, flush=True)
+      if r.get("warning"):
+        print(f"  WARNING: {r['warning']}", flush=True)
       n_done += 1
   print(f"\ndone: {n_done} transcribed, {n_skip} up-to-date, {n_err} skipped", flush=True)
   return 0
