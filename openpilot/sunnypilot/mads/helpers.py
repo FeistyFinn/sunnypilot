@@ -5,6 +5,8 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 
+from collections.abc import Callable
+
 from openpilot.common.params import Params
 from opendbc.car import structs
 from opendbc.safety import ALTERNATIVE_EXPERIENCE
@@ -21,20 +23,42 @@ class MadsSteeringModeOnBrake:
   DISENGAGE = 2
 
 
-def get_mads_limited_brands(CP: structs.CarParams, CP_SP: structs.CarParamsSP, params: Params) -> bool:
-  if CP.brand == 'rivian':
+def tesla_has_vehicle_bus(CP_SP: structs.CarParamsSP | None) -> bool:
+  """True when the car exposes the VEHICLE bus (the deprecated Tesla harness), which is what carries the
+  multi-finger screen-button signal. CP_SP is None in the UI until a car has been seen once."""
+  return CP_SP is not None and bool(CP_SP.flags & TeslaFlagsSP.HAS_VEHICLE_BUS)
+
+
+def is_mads_limited(brand: str, has_vehicle_bus: bool, screen_button: Callable[[], int]) -> bool:
+  """THE MADS-limited predicate: True when the car only supports the limited MADS subset (Disengage-on-brake,
+  UEM forced on, the MADS sub-settings locked).
+
+  Pure, so every Python caller shares one definition: get_mads_limited_brands() (the device, at car start) and
+  the MADS settings panel (MadsSettingsLayout._mads_limited_settings). Each caller keeps its own BRAND
+  resolution; the decision itself must never be re-inlined. The sunnylink remote page cannot call Python,
+  so settings_ui_src/_macros.yaml re-expresses this as mads_limited_platforms / mads_full_platforms;
+  openpilot/sunnypilot/mads/tests/test_mads_limited_parity.py evaluates those rules against this function over
+  the full input cross-product, so a change here fails that test until the YAML is changed to match.
+
+  screen_button is a lazy getter returning the TeslaMadsScreenButton ordinal (MadsScreenButtonType). It is
+  read only for a vehicle-bus Tesla: rivian returns first, and test_rivian_forced_to_disengage asserts
+  params.get is never called for it.
+  """
+  if brand == "rivian":
     return True
-  if CP.brand == 'tesla':
-    if not CP_SP.flags & TeslaFlagsSP.HAS_VEHICLE_BUS:
+  if brand == "tesla":
+    if not has_vehicle_bus:
       return True
     # Selecting Off disables the screen-button gesture, which is the only way to toggle MADS on a
     # vehicle-bus Tesla -- so Off has to re-enter the limited set, or the MADS settings stay visible
-    # with no way to toggle MADS at all. Keep this read INSIDE the tesla branch: rivian returns above,
-    # and test_rivian_forced_to_disengage asserts params.get is never called for it.
-    screen_button = int(params.get("TeslaMadsScreenButton", return_default=True))
-    return screen_button == MadsScreenButtonType.OFF
-
+    # with no way to toggle MADS at all.
+    return int(screen_button()) == MadsScreenButtonType.OFF
   return False
+
+
+def get_mads_limited_brands(CP: structs.CarParams, CP_SP: structs.CarParamsSP, params: Params) -> bool:
+  return is_mads_limited(CP.brand, tesla_has_vehicle_bus(CP_SP),
+                         lambda: params.get("TeslaMadsScreenButton", return_default=True))
 
 
 def read_steering_mode_param(CP: structs.CarParams, CP_SP: structs.CarParamsSP, params: Params):

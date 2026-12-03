@@ -7,9 +7,8 @@ See the LICENSE.md file in the root directory for more details.
 from collections.abc import Callable
 import raylib_nb as rl
 
-from opendbc.sunnypilot.car.tesla.values import MadsScreenButtonType, TeslaFlagsSP
 from openpilot.selfdrive.ui.ui_state import ui_state
-from openpilot.sunnypilot.mads.helpers import MadsSteeringModeOnBrake
+from openpilot.sunnypilot.mads.helpers import MadsSteeringModeOnBrake, is_mads_limited, tesla_has_vehicle_bus
 from openpilot.system.ui.lib.multilang import tr, tr_noop
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.network import NavButton
@@ -93,16 +92,11 @@ class MadsSettingsLayout(Widget):
     if not brand:
       brand = ui_state.CP.brand if ui_state.CP is not None else ""
 
-    if brand == "rivian":
-      return True
-    elif brand == "tesla":
-      if ui_state.CP_SP is None or not ui_state.CP_SP.flags & TeslaFlagsSP.HAS_VEHICLE_BUS:
-        return True
-      # Must mirror get_mads_limited_brands() in openpilot/sunnypilot/mads/helpers.py -- this is a
-      # hand-duplicated twin, not a call, so the two drift silently if only one is changed.
-      screen_button = int(ui_state.params.get("TeslaMadsScreenButton", return_default=True))
-      return screen_button == MadsScreenButtonType.OFF
-    return False
+    # Only the BRAND resolution above is UI-specific (bundle-first while offroad, so a platform picked in
+    # the selector applies before the car is seen). The decision is the shared is_mads_limited() -- the
+    # same function get_mads_limited_brands() calls on the device -- so do not re-inline it here.
+    return is_mads_limited(brand, tesla_has_vehicle_bus(ui_state.CP_SP),
+                           lambda: ui_state.params.get("TeslaMadsScreenButton", return_default=True))
 
   def _update_steering_mode_description(self, button_index: int):
     base_desc = tr("Choose how Automatic Lane Centering (ALC) behaves after the brake pedal is manually pressed in sunnypilot.")
