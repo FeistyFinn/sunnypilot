@@ -22,16 +22,21 @@ class ExcessiveActuationCheck:
   def __init__(self):
     self._excessive_counter = 0
     self._long_engaged_counter = 0
+    self._long_no_gas_counter = 0
     self._lat_engaged_counter = 0
 
   def update(self, sm: messaging.SubMaster, CS: car.CarState, calibrated_pose: Pose) -> ExcessiveActuationType | None:
     # CS.aEgo can be noisy to bumps in the road, transitioning from standstill, losing traction, etc.
     # longitudinal
     accel_calibrated = calibrated_pose.acceleration.x
-    # longActive stays True through a gas override (see controlsd), so the engage buffer must reset on the override
-    # itself: that is exactly what stock sees (longActive drops while gas is pressed, the buffer re-arms on release).
-    self._long_engaged_counter = self._long_engaged_counter + 1 if sm['carControl'].longActive and not CS.gasPressed else 0
-    excessive_long_actuation = self._long_engaged_counter > MIN_ENGAGE_BUFFER and (accel_calibrated > ACCEL_MAX * 2 or accel_calibrated < ACCEL_MIN * 2)
+    # On a Tesla, longActive stays True through a gas override (controlsd) and openpilot's accel is still sent (the
+    # panda's Tesla-only longitudinal_allowed_on_gas), so the DECEL limit stays armed through the override. Only the
+    # +accel limit belongs to the driver while gas is pressed: its own buffer resets on the override and re-arms on
+    # release. Elsewhere longActive drops on gas, both counters reset, and this is upstream's check unchanged.
+    self._long_engaged_counter = self._long_engaged_counter + 1 if sm['carControl'].longActive else 0
+    self._long_no_gas_counter = self._long_no_gas_counter + 1 if sm['carControl'].longActive and not CS.gasPressed else 0
+    excessive_long_actuation = ((self._long_no_gas_counter > MIN_ENGAGE_BUFFER and accel_calibrated > ACCEL_MAX * 2) or
+                                (self._long_engaged_counter > MIN_ENGAGE_BUFFER and accel_calibrated < ACCEL_MIN * 2))
 
     # lateral
     yaw_rate = calibrated_pose.angular_velocity.yaw
