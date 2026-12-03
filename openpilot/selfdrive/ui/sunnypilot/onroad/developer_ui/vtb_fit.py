@@ -15,6 +15,38 @@ VTB_ALPHA_FLOOR = 5.0    # rad/s^2 - min |alpha| excitation for a usable ID samp
 VTB_DEADZONE_NM = 0.5    # Nm - hands-off torque gate (fit DEADZONE_NM == coop STEER_OVERRIDE_MIN_TORQUE)
 VTB_FIT_SAMPLES = 200    # samples - fit's "n < 200 -> INSUFFICIENT" gate (= 2.0 s at 100 Hz)
 VTB_FF_LIMIT = 2.5       # Nm - inertia FF clamp (coop_steering.py STEER_INERTIA_TORQUE_LIMIT)
+VTB_SAMPLE_HZ = 100.0    # Hz - carState/carStateSP rate the offline fit counts samples at
+
+
+def vtb_mode(coop) -> str:
+  """VTB inertia-comp mode: "LIVE" (FF applied), "SHADOW" (computed + logged only) or "-" (coop idle)."""
+  if coop.inertiaCompActive:
+    return "LIVE"
+  if coop.shadowActive:
+    return "SHADOW"
+  return "-"
+
+
+class VtbFitAccumulator:
+  """Session-cumulative fit-readiness count shared by the 3X DevUI meter and the comma 4 HUD strip.
+
+  Counts accumulated qualifying *time* (x VTB_SAMPLE_HZ -> equivalent 100 Hz samples) rather than UI frames,
+  since the UI renders below 100 Hz. Call update() exactly ONCE per UI frame with that frame's dt; calling it
+  twice double-counts. reset() at the start of every onroad session.
+  """
+  def __init__(self):
+    self.seconds = 0.0
+
+  def reset(self) -> None:
+    self.seconds = 0.0
+
+  def update(self, coop, car_state, dt: float) -> None:
+    if vtb_sample_qualifies(coop, car_state):
+      self.seconds += dt
+
+  @property
+  def n(self) -> int:
+    return min(int(self.seconds * VTB_SAMPLE_HZ), VTB_FIT_SAMPLES)
 
 
 def vtb_sample_qualifies(coop, car_state) -> bool:
