@@ -179,9 +179,10 @@ def setup_tesla_car() -> None:
 
 def open_vehicle_panel(main_layout) -> None:
   # PanelType is extended with VEHICLE by the sunnypilot settings module, which is only
-  # imported once the main layout is built, so resolve it lazily at call time.
+  # imported once the main layout is built, so resolve it lazily at call time. The member is
+  # created at runtime (functional IntEnum), so ty cannot see it statically.
   from openpilot.selfdrive.ui.layouts.settings.settings import PanelType
-  main_layout.open_settings(PanelType.VEHICLE)
+  main_layout.open_settings(PanelType.VEHICLE)  # ty: ignore[missing-attribute]
 
 
 # --- Send functions ---
