@@ -213,7 +213,8 @@ def identity_check(dev: dict, probe: dict[str, str], require_offroad: bool = Fal
                     "may have cleared it; the stock updater would then swap a finalized tree in at the next boot). " +
                     "Re-set it offroad: printf 1 > /data/params/d/DisableUpdates")
   if require_offroad and probe.get("onroad", "") == "1":
-    problems.append("device is ONROAD (IsOnroad=1): park and wait for offroad before any write, pull or reboot")
+    problems.append("device is ONROAD (IsOnroad=1): wait for offroad before any write, pull or reboot (with gear-based ignition: " +
+                    "Park AND unbuckle the seatbelt or open a door -- Park alone while belted stays onroad)")
   want_host = dev.get("hostname")
   if want_host and probe.get("hostname") and probe["hostname"] != want_host:
     warnings.append(f"hostname is {probe['hostname']!r}, the profile records {want_host!r}")
