@@ -31,10 +31,11 @@ macros:
     - type: not
       condition: {type: capability, field: device_type, equals: mici}
 
-  # Mirrors selfdrive/ui/sunnypilot/layouts/.../mads_settings.py:_mads_limited_settings(), which in turn
-  # mirrors sunnypilot/mads/helpers.py:get_mads_limited_brands(). THREE hand-duplicated copies of one
-  # predicate, none calling the others — so a change to any of them must be made to all three, or this
-  # remote page silently offers writes the device overwrites at the next car start.
+  # The declarative mirror of sunnypilot/mads/helpers.py:is_mads_limited(), the ONE Python definition of the
+  # MADS-limited predicate (car start and the on-device MADS settings panel both call it). This page cannot
+  # call Python, so it re-expresses it here; sunnypilot/mads/tests/test_mads_limited_parity.py evaluates both
+  # macros against is_mads_limited() over every input, so change the two together or the remote page offers
+  # writes the device overwrites at the next car start.
   # Limited (3-toggle subset, toggles disabled) = Rivian, or Tesla with no vehicle bus, or a vehicle-bus
   # Tesla whose screen-button gesture is Off (TeslaMadsScreenButton == MadsScreenButtonType.OFF == 0),
   # since Off removes the only means of toggling MADS on such a car.
