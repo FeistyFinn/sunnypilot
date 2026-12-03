@@ -18,6 +18,7 @@ WITHIN a segment, never across segment boundaries, so this is bit-identical to t
 import glob
 import json
 import os
+import re
 import zipfile
 
 import sys
@@ -34,9 +35,15 @@ except ModuleNotFoundError:
 
 import numpy as np
 
-from openpilot.tools.sunnypilot.vtb.vtb_constants import LOCAL_LOG_ROOTS
+from openpilot.tools.sunnypilot.vtb import device_profile
 
 SIGNALS_SCHEMA = 1
+PROVENANCE_SCHEMA = 1
+_PROV = "provenance.json"   # per-route initData provenance, cached next to the route's first segment
+# sunnypilot-only services: a route without them came from stock openpilot (or a non-fork build), so the
+# MADS / coop-steering monitors have nothing to read and must report NO DATA, never a clean pass.
+FORK_SERVICES = ("carStateSP", "onroadEventsSP")
+_DONGLE_ROUTE_RE = re.compile(r"^([0-9a-f]{16})[/|_]([0-9a-f]{8}--[0-9a-f]{10})$")
 _NPZ = "signals.npz"
 _META = "signals.meta.json"
 
@@ -65,33 +72,57 @@ def _seg_idx(rlog_path: str) -> int:
   return int(os.path.basename(os.path.dirname(rlog_path)).rsplit("--", 1)[1])
 
 
-def resolve_segments(arg: str, roots=LOCAL_LOG_ROOTS, missing_ok: bool = False) -> list[str]:
+def profile_roots(device: str | None = None) -> dict[str, str]:
+  """{device name: log root} from the device profiles (default device first; "all"/None = every root).
+  With no profile file this is {"default": <the historical single root>}, i.e. the old behavior."""
+  return device_profile.log_roots(device)
+
+
+def _roots(roots, device: str | None) -> tuple[str, ...]:
+  return tuple(roots) if roots is not None else tuple(profile_roots(device).values())
+
+
+def resolve_segments(arg: str, roots=None, missing_ok: bool = False, device: str | None = None) -> list[str]:
   """Resolve `arg` to a seg-index-sorted list of rlog.zst paths.
    - an explicit rlog.zst file          -> [that file]
    - a segment / route / root directory -> its rlog.zst(s), recursive
-   - a bare route name (000001xx--yyyy) -> <root>/<name>--*/rlog.zst across roots
-  Raises SystemExit if nothing resolves, unless missing_ok. Generalizes the four
-  hand-rolled globs (fit.rlog_paths, analyze.find_routes, live_watch.resolve_replay,
-  transcribe.local_routes)."""
+   - a bare route name (000001xx--yyyy) -> <root>/<name>--*/rlog.zst, searched across the profile roots
+     (`device` narrows to one profile; an explicit `roots` overrides both)
+   - <16-hex dongle>[/|_]<route>        -> the same, in the root of the profile owning that dongle
+  A bare name found under TWO roots is ambiguous (two devices, or a route copied twice) and raises
+  rather than silently merging segments from different devices. Raises SystemExit if nothing
+  resolves, unless missing_ok."""
   arg_x = os.path.expanduser(arg)
   if os.path.isfile(arg_x):
     return [arg_x]
   if os.path.isdir(arg_x):
-    segs = glob.glob(os.path.join(arg_x, "**", "rlog.zst"), recursive=True)
-  else:
-    segs = []
-    for root in roots:
-      segs += glob.glob(os.path.join(os.path.expanduser(root), f"{arg}--*", "rlog.zst"))
-  segs = sorted(set(segs), key=_seg_idx)
+    return sorted(set(glob.glob(os.path.join(arg_x, "**", "rlog.zst"), recursive=True)), key=_seg_idx)
+  name = arg
+  m = _DONGLE_ROUTE_RE.match(arg)
+  if m:
+    name = m.group(2)
+    owner = device_profile.by_dongle(m.group(1))
+    if owner is not None and roots is None and device in (None, "all"):
+      device = owner
+  search = _roots(roots, device)
+  hits: dict[str, list[str]] = {}
+  for root in search:
+    found = glob.glob(os.path.join(os.path.expanduser(root), f"{name}--*", "rlog.zst"))
+    if found:
+      hits[root] = found
+  if len(hits) > 1:
+    raise SystemExit(f"ambiguous route {name!r}: present under {' and '.join(hits)} -- pass --device <name> " +
+                     f"(profiles: {', '.join(profile_roots())})")
+  segs = sorted(set(next(iter(hits.values()), [])), key=_seg_idx)
   if not segs and not missing_ok:
-    raise SystemExit(f"no rlog.zst found for {arg!r} (expected under {' or '.join(roots)})")
+    raise SystemExit(f"no rlog.zst found for {arg!r} (expected under {' or '.join(search)})")
   return segs
 
 
-def list_local_routes(roots=LOCAL_LOG_ROOTS, require_rlog: bool = True) -> list[str]:
-  """Sorted unique route names under `roots` (basename minus the trailing --<seg>)."""
+def list_local_routes(roots=None, require_rlog: bool = True, device: str | None = None) -> list[str]:
+  """Sorted unique route names under the profile roots (or `roots`), basename minus the trailing --<seg>."""
   names: set[str] = set()
-  for root in roots:
+  for root in _roots(roots, device):
     for d in glob.glob(os.path.join(os.path.expanduser(root), "*--*--*")):
       if require_rlog and not os.path.exists(os.path.join(d, "rlog.zst")):
         continue
@@ -99,10 +130,12 @@ def list_local_routes(roots=LOCAL_LOG_ROOTS, require_rlog: bool = True) -> list[
   return sorted(names)
 
 
-def group_routes(roots=LOCAL_LOG_ROOTS, routes_filter=None) -> dict[str, list[str]]:
-  """{route: seg-sorted rlog paths} under `roots`, optionally filtered to `routes_filter`."""
+def group_routes(roots=None, routes_filter=None, device: str | None = None) -> dict[str, list[str]]:
+  """{route: seg-sorted rlog paths} under the profile roots (or `roots`), optionally filtered to
+  `routes_filter`. A route name present under two roots raises (never merge two devices' segments)."""
   out: dict[str, list[str]] = {}
-  for root in roots:
+  owner: dict[str, str] = {}
+  for root in _roots(roots, device):
     for seg in glob.glob(os.path.join(os.path.expanduser(root), "*--*--*")):
       rlog = os.path.join(seg, "rlog.zst")
       if not os.path.exists(rlog):
@@ -110,10 +143,112 @@ def group_routes(roots=LOCAL_LOG_ROOTS, routes_filter=None) -> dict[str, list[st
       name = os.path.basename(seg).rsplit("--", 1)[0]
       if routes_filter and name not in routes_filter:
         continue
+      if owner.setdefault(name, root) != root:
+        raise SystemExit(f"ambiguous route {name!r}: present under {owner[name]} and {root} -- pass --device <name>")
       out.setdefault(name, []).append(rlog)
   for name in out:
     out[name].sort(key=_seg_idx)
   return dict(sorted(out.items()))
+
+
+def device_of(path: str) -> str | None:
+  """The device profile whose log root holds `path` (a route's rlog or segment dir), else None (also
+  None without a profile file, where the single fallback root carries no device identity)."""
+  name = device_profile.device_for_path(path)
+  return None if name == device_profile.FALLBACK_NAME else name
+
+
+# --------------------------------------------------------------------------- provenance
+def _init_fields(init) -> dict:
+  return {"device_type": str(init.deviceType), "dongle_id": str(init.dongleId), "version": str(init.version),
+          "git_remote": str(init.gitRemote), "git_branch": str(init.gitBranch), "git_commit": str(init.gitCommit),
+          "wall_time_ns": int(init.wallTimeNanos)}
+
+
+def classify_software(git_remote: str | None, fork_services) -> str:
+  """'sunnypilot' when the sunnypilot services are present; else 'stock' for a commaai remote; else 'unknown'."""
+  if fork_services:
+    return "sunnypilot"
+  if git_remote and "commaai/" in git_remote:
+    return "stock"
+  return "unknown"
+
+
+def provenance_from(init_fields: dict | None, services_seen) -> dict:
+  """Assemble a provenance record from initData fields (or None) and the set of service names seen."""
+  prov: dict = dict.fromkeys(("device_type", "dongle_id", "version", "git_remote", "git_branch", "git_commit", "wall_time_ns"))
+  prov.update(init_fields or {})
+  fork = sorted(s for s in FORK_SERVICES if s in services_seen)
+  prov["fork_services"] = fork
+  prov["software"] = classify_software(prov["git_remote"], fork)
+  return prov
+
+
+def _decode_provenance(rlog: str) -> dict:
+  from openpilot.tools.lib.logreader import LogReader
+  init = None
+  seen: set[str] = set()
+  for msg in LogReader([rlog]):
+    w = msg.which()
+    seen.add(w)
+    if w == "initData" and init is None:
+      init = _init_fields(msg.initData)
+  return provenance_from(init, seen)
+
+
+def route_provenance(paths, use_cache: bool = True) -> dict:
+  """Device + software provenance of a route from its FIRST segment's initData (deviceType, dongleId,
+  gitRemote/Branch/Commit, wallTimeNanos) plus which sunnypilot services it logged. Cached as
+  provenance.json next to that segment (keyed on the rlog's size + mtime, like signals.npz).
+  Returns {} for an empty `paths`."""
+  if not paths:
+    return {}
+  rlog = paths[0]
+  cp = os.path.join(os.path.dirname(rlog), _PROV)
+  st = os.stat(rlog)
+  if use_cache and os.path.exists(cp):
+    try:
+      with open(cp) as f:
+        cached = json.load(f)
+      if (cached.get("schema") == PROVENANCE_SCHEMA and cached.get("rlog_size") == st.st_size
+          and abs(cached.get("rlog_mtime", -1.0) - st.st_mtime) < 1e-6):
+        return cached["provenance"]
+    except (OSError, ValueError, KeyError):
+      pass
+  prov = _decode_provenance(rlog)
+  if use_cache:
+    try:
+      tmp = cp + ".tmp"
+      with open(tmp, "w") as f:
+        json.dump({"schema": PROVENANCE_SCHEMA, "rlog_size": st.st_size, "rlog_mtime": st.st_mtime, "provenance": prov}, f)
+      os.replace(tmp, cp)
+    except OSError:
+      pass   # a read-only log store must not fail the analysis
+  return prov
+
+
+def provenance_warning(paths, prov: dict) -> str | None:
+  """A warning when the route's logged deviceType disagrees with the profile of the root it sits in
+  (a drive pulled into the wrong device's root), else None."""
+  if not paths or not prov or not prov.get("device_type"):
+    return None
+  dev = device_of(paths[0])
+  want = device_profile.get(dev, "device_type") if dev else None
+  if want and prov["device_type"] != want:
+    return (f"route under the {dev!r} root logged deviceType={prov['device_type']!r}, but that profile is " +
+            f"{want!r}: pulled into the wrong root?")
+  return None
+
+
+def describe_provenance(prov: dict) -> str:
+  """One-line human summary, e.g. 'mici, stock openpilot (no carStateSP/onroadEventsSP)'."""
+  if not prov:
+    return "provenance unknown"
+  dt = prov.get("device_type") or "deviceType?"
+  if prov.get("software") == "sunnypilot":
+    return f"{dt}, sunnypilot ({prov.get('git_branch') or '?'})"
+  what = "stock openpilot" if prov.get("software") == "stock" else "not a sunnypilot route"
+  return f"{dt}, {what} (no {'/'.join(FORK_SERVICES)})"
 
 
 # --------------------------------------------------------------------------- alignment
@@ -253,10 +388,11 @@ def main() -> int:
   import argparse
   ap = argparse.ArgumentParser(description="Pre-warm the VTB signal cache (signals.npz).")
   ap.add_argument("routes", nargs="+", help="route names / seg dirs / rlog paths")
+  ap.add_argument("--device", default=None, help="device profile whose log root to search (default: every profile root)")
   args = ap.parse_args()
   segs = 0
   for r in args.routes:
-    paths = resolve_segments(r, missing_ok=True)
+    paths = resolve_segments(r, missing_ok=True, device=args.device)
     if not paths:
       print(f"warm: no rlogs for {r!r}")
       continue

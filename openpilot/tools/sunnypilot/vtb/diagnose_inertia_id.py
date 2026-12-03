@@ -159,11 +159,12 @@ def render_verdict(pooled: dict, rc: float) -> bool:
 
 def main() -> int:
   ap = argparse.ArgumentParser(description="Diagnose whether STEER_INERTIA_J is identifiable from VTB drive logs")
-  ap.add_argument("--routes", nargs="*", default=None, help="route names (default: all local drives in both roots)")
+  ap.add_argument("--routes", nargs="*", default=None, help="route names (default: all local drives, every device profile root)")
   ap.add_argument("--rc", type=float, default=DEFAULT_RC, help="alpha LPF RC (default %(default)s)")
+  ap.add_argument("--device", default=None, help="device profile whose log root to use (default: every profile root)")
   args = ap.parse_args()
 
-  routes = args.routes or default_routes()
+  routes = args.routes or default_routes(args.device)
   banner(f"VTB inertia-J identifiability check  |  deadzone={DEADZONE_NM}Nm  alpha_floor={ALPHA_FLOOR}rad/s^2  rc={args.rc}s")
   print(f"routes ({len(routes)}): {routes}")
 
@@ -172,7 +173,7 @@ def main() -> int:
   print(f"  {'route':<26} {'total':>8} {'latAct':>8} {'handsOff':>9} {'inDz':>9} {'|a|>5':>7}")
   for r in routes:
     try:
-      seg = resample_and_alpha(load_route(r), args.rc)
+      seg = resample_and_alpha(load_route(r, args.device), args.rc)
     except SystemExit as e:
       print(f"  {r:<26} SKIP ({e})")
       continue
