@@ -17,7 +17,9 @@ PNGs land in notes/preview/.
 """
 import os
 
-import pyray as rl
+import numpy as np
+import raylib_nb as rl
+from PIL import Image
 
 # Mirror the comma-three (big) screen and skip auto-scaling so the screenshot is full-res.
 os.environ.setdefault("BIG", "1")
@@ -33,7 +35,7 @@ from openpilot.system.ui.lib.application import gui_app
 from openpilot.selfdrive.ui.ui_state import ui_state, device
 from openpilot.selfdrive.ui.sunnypilot.onroad.developer_ui import DeveloperUiRenderer, DeveloperUiState
 
-OUT_DIR = "notes/preview"
+OUT_DIR = os.path.abspath("notes/preview")  # absolute: gui_app.init_window chdirs into the assets dir
 
 # Keep builder Events alive: capnp readers alias the builder's backing memory.
 _KEEPALIVE: list = []
@@ -57,7 +59,7 @@ class FakeSubMaster:
     self.alive = _Lookup({}, True)
     self.updated = _Lookup({}, True)
     self.frame = 1000
-    self.recv_frame = _Lookup({}, 1000)  # all >> started_frame so _render proceeds
+    self.recv_frame = _Lookup({}, 1000)  # all >> ui_state._started_frame so _render proceeds
 
   def __getitem__(self, key):
     return self._msgs[key]
@@ -101,7 +103,7 @@ def build_messages(coop: dict) -> tuple[dict, dict]:
   msgs["carControl"] = evt.as_reader().carControl
 
   evt, rs = _reader("radarState")
-  rs.leadOne.status = False
+  rs.leadOne.present = False  # upstream renamed LeadData.status -> present
   msgs["radarState"] = evt.as_reader().radarState
 
   evt, lp = _reader("vehicleParameters")
@@ -161,11 +163,11 @@ def main() -> int:
   gui_app.init_window("vtb devui preview")
 
   # Freeze frame-time so the FIT accumulator only reflects the injected count (deterministic shots).
-  rl.get_frame_time = lambda: 0.0
+  vars(rl).update(get_frame_time=lambda: 0.0)  # the same override upstream's ui replay uses
 
   ui_state.is_metric = True
   ui_state.started = True
-  ui_state.started_frame = 0
+  ui_state.started_time = 1.0  # any value != the renderer's initial -1.0 runs the session reset once
   device._awake = True
 
   rect = rl.Rectangle(0, 0, gui_app.width, gui_app.height)
@@ -186,7 +188,9 @@ def main() -> int:
         _draw(renderer, rect)
 
       out = f"{OUT_DIR}/vtb_{name}_{tag}.png"
-      rl.take_screenshot(out)
+      # raylib_nb has no take_screenshot; the CPU mirror of the framebuffer is RGBA with rows bottom-up
+      # (application.py's RECORD path vflips it the same way).
+      Image.fromarray(np.flipud(rl.cpu.screen()), "RGBA").save(out)
       print(f"wrote {out}")
 
   gui_app.close()

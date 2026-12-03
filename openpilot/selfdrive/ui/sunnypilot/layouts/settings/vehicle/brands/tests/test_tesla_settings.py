@@ -5,7 +5,10 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 import os
-import pyray as rl
+import sys
+import unittest
+
+import raylib_nb as rl
 rl.set_config_flags(rl.ConfigFlags.FLAG_WINDOW_HIDDEN)
 os.environ["OFFSCREEN"] = "1"  # run raylib without an FPS limit / visible window
 
@@ -14,6 +17,11 @@ from openpilot.system.ui.lib.application import gui_app
 
 
 def setUpModule():
+  # raylib_nb's RGFW backend segfaults intermittently on macOS inside InitWindow (AppKit
+  # NSOpenGLContext setView for the hidden window, ~1 run in 4). Upstream also skips its own window
+  # test as "segfaults" (mici/tests/test_widget_leaks.py). vtb-ci runs this suite on Linux.
+  if sys.platform == "darwin":
+    raise unittest.SkipTest("raylib_nb InitWindow segfaults intermittently on macOS")
   # The Tesla settings page builds raylib widgets, which need the font context initialized.
   gui_app.init_window("tesla-settings-test")
 
