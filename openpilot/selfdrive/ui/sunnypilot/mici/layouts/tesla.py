@@ -40,7 +40,8 @@ SCREEN_BUTTON_DESC = ("A multi-finger press on the car's touchscreen toggles MAD
                       "Off leaves no way to toggle MADS, so it forces disengage-on-brake and unified engagement on, and picking a count " +
                       "again does not restore your previous MADS settings. " +
                       OFFROAD_NOTE)
-VTB_HUD_DESC = ("Shows a small VTB readout on the driving screen on drives with cooperative steering enabled: " +
+VTB_HUD_DESC = ("Shows a small VTB readout on the driving screen on drives with cooperative steering enabled (hidden " +
+                "while navigation is shown): " +
                 "inertia mode, J, fit progress toward 200 samples, and the MADS finger minimum.")
 # The slider is the warning: Off is not "no gesture". With no way left to toggle MADS on a vehicle-bus car, Off
 # re-enters the MADS-limited set (helpers.is_mads_limited), whose car-start writes PERSIST MadsSteeringMode=DISENGAGE

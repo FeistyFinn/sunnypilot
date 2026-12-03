@@ -112,7 +112,7 @@ sections:
     title: VTB / MADS Status Strip
     description: Shows a small VTB readout on the comma 4 driving screen on drives with cooperative steering enabled
       -- the coop and inertia mode (SHADOW = enabled, feed-forward logged only), the inertia constant J, inertia-fit
-      progress, and the MADS finger minimum in effect. Display only; it never changes how the car drives.
+      progress, and the MADS finger minimum in effect. Hidden while navigation is shown. Display only; it never changes how the car drives.
     visibility:
     - type: capability
       field: device_type
