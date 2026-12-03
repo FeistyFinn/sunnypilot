@@ -327,9 +327,9 @@ class RouteEval:
     return "\n".join(L)
 
 
-def eval_route(route):
+def eval_route(route, device=None):
   from openpilot.tools.lib.logreader import LogReader
-  segs = logio.resolve_segments(route, missing_ok=True)
+  segs = logio.resolve_segments(route, missing_ok=True, device=device)
   if not segs:
     return f"### {route}\n  no rlog.zst local -> run /vtb-pull first"
   ev = RouteEval()
@@ -346,14 +346,15 @@ def eval_route(route):
 def main():
   ap = argparse.ArgumentParser(description="Evaluate the VTB integrated changes on pulled drive(s).")
   ap.add_argument("--routes", nargs="*", help="route names / seg dirs / rlog paths (default: all local)")
+  ap.add_argument("--device", default=None, help="device profile whose log root to use (default: every profile root)")
   args = ap.parse_args()
-  routes = args.routes or logio.list_local_routes()
+  routes = args.routes or logio.list_local_routes(device=args.device)
   if not routes:
-    print("no local routes found under ~/.comma/media/0/realdata")
+    print(f"no local routes found under {', '.join(logio.profile_roots(args.device).values())}")
     return 1
   print(f"VTB integrated-changes evaluation — {len(routes)} route(s)\n")
   for r in routes:
-    print(eval_route(r))
+    print(eval_route(r, args.device))
     print()
   return 0
 

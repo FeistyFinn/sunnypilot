@@ -216,16 +216,17 @@ def build_report(routes, per_route, pooled) -> list[str]:
 
 def main():
   ap = argparse.ArgumentParser(description="Adversarial physics evaluation of the VTB inertia-comp fit")
-  ap.add_argument("--routes", nargs="*", default=None, help="route names (default: all local drives)")
+  ap.add_argument("--routes", nargs="*", default=None, help="route names (default: all local drives, every device)")
   ap.add_argument("--out", default=None, help="write the markdown report to this path (else stdout)")
+  ap.add_argument("--device", default=None, help="device profile whose log root to use (default: every profile root)")
   args = ap.parse_args()
 
-  routes = args.routes or default_routes()
+  routes = args.routes or default_routes(args.device)
   print(f"loading {len(routes)} routes...", file=sys.stderr)
   per_route = {}
   for r in routes:
     try:
-      per_route[r] = resample_and_alpha(load_route(r), DEFAULT_RC)
+      per_route[r] = resample_and_alpha(load_route(r, args.device), DEFAULT_RC)
     except (SystemExit, Exception) as e:
       print(f"  skip {r}: {e}", file=sys.stderr)
   routes = [r for r in routes if r in per_route and len(per_route[r]["tau"])]

@@ -4,16 +4,18 @@ Unlike test_fit_steer_inertia.py (which mocks at the numpy-dict level), these ex
 rlog -> arrays path: a synthetic rlog is built with save_log()/new_message() and read back through
 resolve_segments -> read_signals -> signals.npz cache, plus the fit/analyze_shadow load_route adapters.
 """
+import json
 import os
 import pathlib
 import tempfile
+from unittest import mock
 
 import numpy as np
 
 from openpilot.cereal import messaging
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.tools.lib.logreader import save_log
-from openpilot.tools.sunnypilot.vtb import logio
+from openpilot.tools.sunnypilot.vtb import device_profile, logio
 from openpilot.tools.sunnypilot.vtb import fit_steer_inertia as fit
 from openpilot.tools.sunnypilot.vtb import analyze_shadow as shadow
 
@@ -43,9 +45,32 @@ def _ns(sec: float) -> int:
   return int(round(sec * 1e9))
 
 
-def _build_route(tmp_path, route="vtbtest01--0123456789", seg=0) -> str:
-  """Write a synthetic <route>--<seg>/rlog.zst under tmp_path; return the segment dir."""
-  msgs = []
+def _write_profile(tmp_path, roots: dict, dongles: dict | None = None, types: dict | None = None) -> str:
+  """A synthetic device-profile file {name: root}; the first name is the default."""
+  devs = {}
+  for n, r in roots.items():
+    devs[n] = {"log_root": str(r), "dongle_id": (dongles or {}).get(n), "device_type": (types or {}).get(n)}
+  path = os.path.join(str(tmp_path), "devices.json")
+  with open(path, "w") as f:
+    json.dump({"default": next(iter(roots)), "devices": devs}, f)
+  return path
+
+
+def _init_msg(device_type="mici", git_remote="https://github.com/commaai/openpilot.git"):
+  m = messaging.new_message("initData")
+  m.logMonoTime = 0
+  m.initData.deviceType = device_type
+  m.initData.gitRemote = git_remote
+  m.initData.gitBranch = "test-branch"
+  m.initData.dongleId = "0123456789abcdef"
+  m.initData.wallTimeNanos = 1_700_000_000 * 10**9
+  return m
+
+
+def _build_route(tmp_path, route="vtbtest01--0123456789", seg=0, extra=None, sp=True) -> str:
+  """Write a synthetic <route>--<seg>/rlog.zst under tmp_path; return the segment dir.
+  extra = more messages to include; sp=False drops the sunnypilot-only carStateSP frames."""
+  msgs = list(extra or [])
   for t, tau, rate, angle, v, pressed in zip(_CS_T, _TAU, _RATE, _ANGLE, _VEGO, _PRESSED, strict=True):
     m = messaging.new_message("carState")
     m.logMonoTime = _ns(t)
@@ -61,6 +86,8 @@ def _build_route(tmp_path, route="vtbtest01--0123456789", seg=0) -> str:
     m.carControl.latActive = lat
     msgs.append(m)
   for t, coop, al, ti, tint in zip(_SP_T, _SP_COOP, _SP_ALPHA, _SP_TAUI, _SP_TAUINT, strict=True):
+    if not sp:
+      break
     m = messaging.new_message("carStateSP")
     m.logMonoTime = _ns(t)
     m.carStateSP.coopSteering.coopActive = coop
@@ -167,3 +194,87 @@ class TestLogio(OpenpilotTestCase):
     np.testing.assert_allclose(s["tau_raw"], np.array(_SP_TAUINT) + np.array(_SP_TAUI))
     # vego = ZOH of carState.vEgo onto carStateSP clock (clamp): sp_t=[.012,.022,.032] -> cs idx [1,2,3]
     np.testing.assert_allclose(s["vego"], [_VEGO[1], _VEGO[2], _VEGO[3]])
+
+
+class TestLogioMultiRoot(OpenpilotTestCase):
+  """Device-profile roots: resolution across roots, ambiguity, dongle-qualified names, --device."""
+
+  def _profile(self, tmp_path, **kw):
+    roots = {"new": tmp_path / "new", "old": tmp_path / "old"}
+    for r in roots.values():
+      r.mkdir()
+    path = _write_profile(tmp_path, roots, **kw)
+    patcher = mock.patch.dict(os.environ, {device_profile.PROFILE_ENV: path})
+    patcher.start()
+    self.addCleanup(patcher.stop)
+    return roots
+
+  def test_resolves_across_roots_default_first(self, tmp_path):
+    roots = self._profile(tmp_path)
+    old = _build_route(roots["old"], route="vtbold01--0123456789")
+    new = _build_route(roots["new"], route="vtbnew01--0123456789")
+    assert logio.resolve_segments("vtbold01--0123456789") == [os.path.join(old, "rlog.zst")]
+    assert logio.resolve_segments("vtbnew01--0123456789") == [os.path.join(new, "rlog.zst")]
+    assert list(logio.profile_roots()) == ["new", "old"]
+    assert logio.list_local_routes() == ["vtbnew01--0123456789", "vtbold01--0123456789"]
+    assert logio.list_local_routes(device="old") == ["vtbold01--0123456789"]
+    assert set(logio.group_routes()) == {"vtbnew01--0123456789", "vtbold01--0123456789"}
+    assert logio.device_of(old) == "old"
+    # --device narrows the search: the old route is not under the new root
+    assert logio.resolve_segments("vtbold01--0123456789", device="new", missing_ok=True) == []
+
+  def test_same_name_in_two_roots_is_ambiguous(self, tmp_path):
+    roots = self._profile(tmp_path)
+    _build_route(roots["old"], route="vtbdup01--0123456789")
+    new = _build_route(roots["new"], route="vtbdup01--0123456789")
+    with self.assertRaises(SystemExit) as cm:
+      logio.resolve_segments("vtbdup01--0123456789")
+    assert "ambiguous" in str(cm.exception)
+    with self.assertRaises(SystemExit):
+      logio.group_routes()
+    assert logio.resolve_segments("vtbdup01--0123456789", device="new") == [os.path.join(new, "rlog.zst")]
+
+  def test_dongle_qualified_name_picks_the_owning_root(self, tmp_path):
+    roots = self._profile(tmp_path, dongles={"new": "0123456789abcdef", "old": "fedcba9876543210"})
+    route = "abcdef12--0123456789"   # route-shaped, but not a real-drive counter (0000xxxx)
+    _build_route(roots["new"], route=route)
+    old = _build_route(roots["old"], route=route)
+    for sep in "/|_":
+      assert logio.resolve_segments(f"fedcba9876543210{sep}{route}") == [os.path.join(old, "rlog.zst")]
+    with self.assertRaises(SystemExit):                     # an unknown dongle falls back to every root
+      logio.resolve_segments(f"ffffffffffffffff/{route}")
+
+  def test_route_provenance_stock_route(self, tmp_path, monkeypatch):
+    roots = self._profile(tmp_path, types={"new": "mici", "old": "tizi"})
+    seg = _build_route(roots["new"], route="vtbstk01--0123456789", extra=[_init_msg()], sp=False)
+    paths = logio.resolve_segments(seg)
+    prov = logio.route_provenance(paths)
+    assert prov["device_type"] == "mici"
+    assert prov["software"] == "stock"
+    assert prov["fork_services"] == []
+    assert prov["git_branch"] == "test-branch"
+    assert "stock openpilot" in logio.describe_provenance(prov)
+    assert os.path.exists(os.path.join(seg, "provenance.json"))
+    calls = []
+    monkeypatch.setattr(logio, "_decode_provenance", lambda *a: calls.append(1))
+    assert logio.route_provenance(paths) == prov            # cache hit: no decode
+    assert calls == []
+    assert logio.provenance_warning(paths, prov) is None    # mici route under the mici root
+
+  def test_route_provenance_fork_route_and_wrong_root(self, tmp_path):
+    roots = self._profile(tmp_path, types={"new": "mici", "old": "tizi"})
+    fork_remote = "https://github.com/example/sunnypilot.git"
+    seg = _build_route(roots["old"], route="vtbfrk01--0123456789", extra=[_init_msg("mici", fork_remote)])
+    paths = logio.resolve_segments(seg)
+    prov = logio.route_provenance(paths, use_cache=False)
+    assert prov["software"] == "sunnypilot"
+    assert prov["fork_services"] == ["carStateSP"]
+    assert not os.path.exists(os.path.join(seg, "provenance.json"))
+    warn = logio.provenance_warning(paths, prov)            # a mici route sitting in the tizi root
+    assert warn is not None and "wrong root" in warn
+
+  def test_provenance_without_initdata(self):
+    prov = logio.provenance_from(None, {"carState"})
+    assert prov["device_type"] is None
+    assert prov["software"] == "unknown"
+    assert logio.route_provenance([]) == {}

@@ -56,7 +56,7 @@ from opendbc.car.common.filter_simple import FirstOrderFilter
 from opendbc.car.tesla.values import CarControllerParams
 from openpilot.tools.sunnypilot.vtb import logio
 from openpilot.tools.sunnypilot.vtb.vtb_constants import (
-  DEADZONE_NM, ALPHA_FLOOR, DEFAULT_RC, GAP_S, J_LIT_LO, J_LIT_HI, LOCAL_LOG_ROOTS,
+  DEADZONE_NM, ALPHA_FLOOR, DEFAULT_RC, GAP_S, J_LIT_LO, J_LIT_HI,
 )
 
 # DT_LAT_CTRL mirrors coop_steering.py's discretisation; kept HERE (not vtb_constants) because it
@@ -79,21 +79,25 @@ SPEC_F_LO, SPEC_F_HI = 0.5, 10.0   # Hz band for the Re(Z) = k - J*w^2 impedance
 J_PRIOR_MU, J_PRIOR_SD = 0.10, 0.025   # literature prior N(mu, sd^2): +-2 sd ~ [0.05, 0.15]
 
 
-def default_routes() -> list[str]:
-  return logio.list_local_routes()
+def default_routes(device: str | None = None) -> list[str]:
+  """Every local route under the device-profile roots (`device` narrows to one). J is a property of the
+  car's steering rack, not of the comma device, so by default routes from every device are pooled; each
+  route's device is printed alongside it (see main)."""
+  return logio.list_local_routes(device=device)
 
 
-def rlog_paths(route: str) -> list[str]:
-  return logio.resolve_segments(route, missing_ok=True)
+def rlog_paths(route: str, device: str | None = None) -> list[str]:
+  return logio.resolve_segments(route, missing_ok=True, device=device)
 
 
-def load_route(route: str) -> dict[str, Any]:
+def load_route(route: str, device: str | None = None) -> dict[str, Any]:
   """Extract time-aligned carState + latActive at carState's native 100 Hz.
   Heterogeneous by design: every key is an ndarray except "route", which carries the route name
   through to fit_report's label -- hence dict[str, Any] rather than dict[str, np.ndarray]."""
-  paths = rlog_paths(route)
+  paths = rlog_paths(route, device)
   if not paths:
-    raise SystemExit(f"no rlog.zst found locally for route {route} (expected under {' or '.join(LOCAL_LOG_ROOTS)})")
+    roots = " or ".join(logio.profile_roots(device).values())
+    raise SystemExit(f"no rlog.zst found locally for route {route} (expected under {roots})")
   sig = logio.read_signals(paths)   # decoded once + cached; carStateSP is decoded too (serves analyze_shadow)
   cs = sig["carState"]
   out = {"t": cs["t"],
@@ -527,20 +531,34 @@ def print_fit(r: dict):
   _print_v2_detail(r)
 
 
+def _print_route_devices(routes: list[str], device: str | None) -> None:
+  """One 'devices:' line naming the device profile behind each route, printed only when routes come
+  from more than one profile root (a single-root run's output stays exactly as before)."""
+  tags = {}
+  for r in routes:
+    paths = rlog_paths(r, device)
+    tags[r] = (logio.device_of(paths[0]) if paths else None) or "?"
+  if len(set(tags.values()) - {"?"}) > 1:
+    print("devices: " + "  ".join(f"{r}={d}" for r, d in tags.items()))
+
+
 def main():
   ap = argparse.ArgumentParser(description="Derive STEER_INERTIA_J from baseline VTB drive logs")
-  ap.add_argument("--routes", nargs="*", default=None, help="route names (default: all local drives)")
+  ap.add_argument("--routes", nargs="*", default=None, help="route names (default: all local drives, every device)")
   ap.add_argument("--rc", nargs="*", type=float, default=[DEFAULT_RC], help="alpha LPF RC value(s) to try")
+  ap.add_argument("--device", default=None, help="device profile whose log root to use (default: every profile root)")
   args = ap.parse_args()
 
-  routes = args.routes or default_routes()
+  routes = args.routes or default_routes(args.device)
   if not routes:
-    raise SystemExit(f"no local drives found under {' or '.join(LOCAL_LOG_ROOTS)} (pull some first, or pass --routes)")
+    roots = " or ".join(logio.profile_roots(args.device).values())
+    raise SystemExit(f"no local drives found under {roots} (pull some first, or pass --routes)")
   banner(f"VTB inertia-J fit  |  DT_LAT_CTRL={DT_LAT_CTRL*1000:.1f}ms (STEER_STEP={CarControllerParams.STEER_STEP})  " +
          f"deadzone={DEADZONE_NM}Nm  alpha_floor={ALPHA_FLOOR}rad/s^2")
   print(f"routes: {routes}")
+  _print_route_devices(routes, args.device)
 
-  raw = {r: load_route(r) for r in routes}
+  raw = {r: load_route(r, args.device) for r in routes}
   print("loaded:  " + "  ".join(f"{r}={len(raw[r]['t'])} carState" for r in routes))
 
   best = None
