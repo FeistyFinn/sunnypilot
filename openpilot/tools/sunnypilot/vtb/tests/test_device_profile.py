@@ -124,6 +124,20 @@ class TestDeviceProfile(unittest.TestCase):
     problems, _ = dp.identity_check(dp.device("old"), dp.parse_probe(GOOD_PROBE.replace("comma mici", "comma tizi")))
     self.assertTrue(any("retired" in p for p in problems))
 
+  def test_identity_check_fails_closed_without_identity(self):
+    # The log-root-only fallback (profile file missing) and a profile without model/dongle must REFUSE, or any
+    # device answering an ad-hoc hotspot address would pass the guard.
+    alien = dp.parse_probe(GOOD_PROBE.replace("comma mici", "comma tizi").replace("0123456789abcdef", "ffffffffffffffff"))
+    problems, _ = dp.identity_check(dp._fallback()["devices"][dp._fallback()["default"]], alien)
+    self.assertTrue(any("no identity on file" in p for p in problems))
+    problems, _ = dp.identity_check({"label": "bare", "disable_updates": True}, dp.parse_probe(GOOD_PROBE))
+    self.assertTrue(any("no identity on file" in p for p in problems))
+
+  def test_cli_check_refuses_without_profile_file(self):
+    with mock.patch.dict(os.environ, {dp.PROFILE_ENV: os.path.join(self._td.name, "missing.json")}):
+      rc, _, _ = self._cli("check", dp.FALLBACK_NAME, "--offroad", stdin=GOOD_PROBE)
+    self.assertEqual(rc, 1)
+
   def test_hostname_mismatch_is_only_a_warning(self):
     problems, warnings = dp.identity_check(dp.device("new"), dp.parse_probe(GOOD_PROBE.replace("host-new", "host-x")))
     self.assertEqual(problems, [])

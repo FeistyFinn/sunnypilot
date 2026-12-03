@@ -197,6 +197,11 @@ def identity_check(dev: dict, probe: dict[str, str], require_offroad: bool = Fal
   if not probe:
     problems.append("empty probe output (device unreachable, or not a comma device)")
     return problems, warnings
+  if not dev.get("model") and not dev.get("dongle_id"):
+    # Fail CLOSED: with no identity on file (profile file missing -> the log-root-only fallback, or a profile
+    # without model/dongle) nothing below would compare, and ANY device answering the address would pass.
+    problems.append("the profile has no identity on file (no model or dongle_id -- device profile file missing?): " +
+                    "refusing to act on an unverified device")
   want_model, got_model = dev.get("model"), probe.get("model", "")
   if want_model and got_model != want_model:
     problems.append(f"devicetree model is {got_model!r}, the profile expects {want_model!r}: wrong device")
@@ -265,7 +270,8 @@ def _main(argv: list[str]) -> int:
         for p in problems:
           print(f"  - {p}", file=sys.stderr)
         return 1
-      print(f"✓ {name} ({dev.get('label', name)}): model={probe.get('model')!r} dongle ok " +
+      dongle = "dongle ok" if dev.get("dongle_id") else "dongle not on file"
+      print(f"✓ {name} ({dev.get('label', name)}): model={probe.get('model')!r} {dongle} " +
             f"DisableUpdates={probe.get('disable_updates') or '-'} onroad={probe.get('onroad') or '-'} " +
             f"AGNOS={probe.get('agnos') or '?'} origin={probe.get('origin') or '?'}")
     else:
