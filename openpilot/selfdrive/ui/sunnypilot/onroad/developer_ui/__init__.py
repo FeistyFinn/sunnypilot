@@ -82,16 +82,17 @@ class DeveloperUiRenderer(Widget):
     self.vtb_j_elem = VtbInertiaJElement()
     self.vtb_fit_elem = VtbFitCoverageElement()
     self._coop_seen = False
-    self._started_frame = -1
+    self._started_time = -1.0
     self._vtb_bottom: list[UiElement] = []  # full trio: mode + J + FIT
     self._vtb_right: list[UiElement] = []   # FIT meter only (right panel has room for one more)
 
   def _update_state(self) -> None:
     self.dev_ui_mode = ui_state.developer_ui
 
-    # Reset the VTB fit accumulator + sticky gate on a new drive (started_frame changes per session).
-    if ui_state.started_frame != self._started_frame:
-      self._started_frame = ui_state.started_frame
+    # Reset the VTB fit accumulator + sticky gate on a new drive (started_time is re-stamped at every
+    # offroad->onroad transition; upstream made the frame counter private, #39385).
+    if ui_state.started_time != self._started_time:
+      self._started_time = ui_state.started_time
       self._coop_seen = False
       self.vtb_fit_elem.reset()
     # Sticky: once coop steering has been active this session, keep the VTB readouts visible.
@@ -111,6 +112,7 @@ class DeveloperUiRenderer(Widget):
     self._vtb_bottom = []
     self._vtb_right = []
     if self._coop_seen:
+      sm = ui_state.sm  # upstream dropped the local from _render (#39385); the VTB readouts still need it
       mode_e = self.vtb_mode_elem.update(sm, ui_state.is_metric)
       j_e = self.vtb_j_elem.update(sm, ui_state.is_metric)
       fit_e = self.vtb_fit_elem.update(sm, ui_state.is_metric)

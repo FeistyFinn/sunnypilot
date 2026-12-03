@@ -11,7 +11,7 @@ onto this pure-constants path. It stays defined once in fit_steer_inertia.py.
 
 The VTB_* fit/FF thresholds mirror the DevUI's
 selfdrive/ui/sunnypilot/onroad/developer_ui/vtb_fit.py — if you retune them there,
-mirror the change here (that module can't be imported headless: it pulls in pyray).
+mirror the change here (that module can't be imported headless: it pulls in raylib).
 """
 
 # steering-torque thresholds (mirror opendbc coop_steering.py)
