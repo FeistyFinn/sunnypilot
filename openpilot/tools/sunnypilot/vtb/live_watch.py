@@ -23,8 +23,10 @@ Two run modes:
          cd /data/openpilot && PYTHONPATH=/data:/data/openpilot \
            /usr/local/venv/bin/python openpilot/tools/sunnypilot/vtb/live_watch.py --both
   --replay ROUTE|PATH (offline, on a laptop): replays a saved route's rlog through the SAME monitors
-       (zero device load) and prints a summary. ROUTE is a route name resolved under
-       ~/.comma/media/0/realdata, or an explicit rlog.zst / segment-dir path.
+       (zero device load) and prints a summary. ROUTE is a route name resolved across the device-profile
+       log roots (device_profile.py; --device narrows to one), or an explicit rlog.zst / segment-dir path.
+       A monitor whose services never all came alive reports NO DATA -- e.g. a stock-openpilot route has
+       no onroadEventsSP, so its MADS verdict is "NO DATA (not a sunnypilot route ...)", never CLEAN.
          .venv/bin/python openpilot/tools/sunnypilot/vtb/live_watch.py --both --replay ROUTE_ID
 """
 from __future__ import annotations
@@ -95,6 +97,8 @@ class Monitor:
     self.tag = tag
     self.verbose = True       # live streams every state line; replay sets False (notable events + summary)
     self._last_wait = -1e9
+    self.n_updates = 0        # replay: how many frames reached update() (0 = the monitor never ran)
+    self.no_data_reason = ""  # replay: why it never ran (set by run_replay), shown instead of a verdict
 
   def wait(self, sm, t: float) -> None:
     """Rate-limited offroad/services-down banner while this monitor's services aren't alive (live only)."""
@@ -163,7 +167,12 @@ class MadsMonitor(Monitor):
 
   def summary(self) -> str:
     s = self.det.summary()
-    verdict = "CLEAN" if (s['storms'] == 0 and s['timeouts'] == 0) else "CHECK FAILURES"
+    if self.n_updates == 0:
+      # The monitor never ran (its services were never all alive): zero storms here means "no data",
+      # not "clean". A stock-openpilot route is the common case (no onroadEventsSP / carStateSP).
+      verdict = f"NO DATA ({self.no_data_reason or 'MADS services never all alive'})"
+    else:
+      verdict = "CLEAN" if (s['storms'] == 0 and s['timeouts'] == 0) else "CHECK FAILURES"
     return (f"MADS lkas_taps={s['lkas_taps']} grants_ok={s['grants_ok']} grants_slow={s['grants_slow']} " +
             f"timeouts={s['timeouts']} storms={s['storms']} max_lat={s['max_lat']:.3f}s -> {verdict}")
 
@@ -220,6 +229,8 @@ class InertiaMonitor(Monitor):
       self._alpha_peak = 0.0
 
   def summary(self) -> str:
+    if self.n_updates == 0:
+      return f"INERTIA NO DATA ({self.no_data_reason or 'no carStateSP coopSteering telemetry'})"
     meter = int(self._seconds * 100.0)
     ready = self.max_n >= VTB_FIT_SAMPLES
     flags = [f for f, seen in (("saturated", self.saw_saturated), ("sign_error", self.saw_sign_error)) if seen]
@@ -247,6 +258,8 @@ class ReplaySubMaster:
     self._t0 = None
     self.t = 0.0
     self.done = False
+    self.seen: set[str] = set()     # every service name logged (subscribed or not): fork vs stock evidence
+    self.init_fields: dict | None = None
 
   def __getitem__(self, s: str):
     return self._data[s]
@@ -264,6 +277,9 @@ class ReplaySubMaster:
         self._t0 = msg.logMonoTime
       self.t = (msg.logMonoTime - self._t0) / 1e9
       w = msg.which()
+      self.seen.add(w)
+      if w == "initData" and self.init_fields is None:
+        self.init_fields = logio._init_fields(msg.initData)
       if w in self._data:
         self._keepalive[w] = msg              # keep the Event alive so _data[w]'s buffer survives
         self._data[w] = getattr(msg, w)
@@ -272,11 +288,20 @@ class ReplaySubMaster:
         return
 
 
-def resolve_replay(arg: str) -> list[str]:
+def resolve_replay(arg: str, device: str | None = None) -> list[str]:
   """Resolve a --replay argument to a seg-index-sorted list of rlog.zst paths: an explicit file, a
-  directory (recursive), or a route name under the local log roots. Delegates to the shared resolver
-  (which also seg-sorts the directory case numerically, fixing the old lexicographic --replay <dir> order)."""
-  return logio.resolve_segments(arg)
+  directory (recursive), or a route name under the device-profile log roots (`device` narrows to one).
+  Delegates to the shared resolver (which also seg-sorts the directory case numerically, fixing the old
+  lexicographic --replay <dir> order, and refuses a route name present under two device roots)."""
+  return logio.resolve_segments(arg, device=device)
+
+
+def no_data_reason(missing: list[str], seen: set[str], init_fields: dict | None) -> str:
+  """Why a monitor never ran: a non-sunnypilot route (no fork services at all), else the dead services."""
+  prov = logio.provenance_from(init_fields, seen)
+  if not prov["fork_services"]:
+    return f"not a sunnypilot route: {logio.describe_provenance(prov)}"
+  return f"services never all alive: missing {', '.join(missing)}"
 
 
 def build_monitors(args) -> list[Monitor]:
@@ -289,7 +314,7 @@ def build_monitors(args) -> list[Monitor]:
 
 
 def run_replay(args, monitors: list[Monitor], services: list[str]) -> int:
-  paths = resolve_replay(args.replay)
+  paths = resolve_replay(args.replay, getattr(args, "device", None))
   for m in monitors:
     m.verbose = False                          # notable events + summary only (full routes are long)
   emit(0.0, "", f"replay {args.replay}: {len(paths)} seg(s), services={services}")
@@ -300,9 +325,12 @@ def run_replay(args, monitors: list[Monitor], services: list[str]) -> int:
       break
     for m in monitors:
       if all(sm.alive[s] for s in m.SERVICES):
+        m.n_updates += 1
         m.update(sm, sm.t)
   emit(sm.t, "", "=== replay summary ===")
   for m in monitors:
+    if m.n_updates == 0:
+      m.no_data_reason = no_data_reason([s for s in m.SERVICES if not sm.alive[s]], sm.seen, sm.init_fields)
     line = m.summary()
     if line:
       emit(sm.t, m.tag, line)
@@ -349,6 +377,7 @@ def main() -> int:
   g.add_argument("--inertia", action="store_true", help="VTB inertia-comp fit-readiness monitor")
   g.add_argument("--both", action="store_true", help="both monitors (lines tagged MADS/INRT)")
   ap.add_argument("--replay", metavar="ROUTE|PATH", help="offline: replay a saved route's rlog instead of live msgq")
+  ap.add_argument("--device", default=None, help="--replay: device profile whose log root to search (default: all)")
   ap.add_argument("--timeout", type=int, default=100, help="live SubMaster.update timeout (ms)")
   ap.add_argument("--force", action="store_true", help="override the onroad safety guard (live, offroad bench only)")
   args = ap.parse_args()
