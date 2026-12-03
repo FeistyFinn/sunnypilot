@@ -4,8 +4,9 @@
 # conflict hotspot. It runs only the jobs that give meaningful signal on
 # stock GitHub runners — lint, unit tests, the opendbc Tesla safety suite
 # (the real gate, which the upstream tests.yaml does not run), and a build
-# of the forked panda firmware (the wake-on-can consumer — the superproject
-# scons build never compiles panda FW).
+# of the forked panda firmware (the wake-on-can consumer). The superproject
+# SConstruct does include panda/SConscript, but the unit_tests job is not a
+# firmware gate: panda_build below is the job that must link main.elf.
 #
 # The heavy/infra-bound jobs in tests.yaml (build release, build macOS,
 # UI report, process replay, simulator driving) need comma's self-hosted
@@ -28,7 +29,7 @@ concurrency:
 env:
   CI: 1
   PYTHONPATH: ${{ github.workspace }}
-  # Mirrors upstream tests.yaml: skip the ~800 MB chestnut big model in every `git lfs pull`.
+  # Mirrors upstream tests.yaml: skip the ~800 MB chestnut big model in every LFS pull.
   GIT_CONFIG_COUNT: 1
   GIT_CONFIG_KEY_0: lfs.fetchexclude
   GIT_CONFIG_VALUE_0: openpilot/selfdrive/modeld/models/big_driving_tinygrad.pkl
@@ -74,7 +75,9 @@ jobs:
         with:
           timeout_minutes: 3
           max_attempts: 3
-          command: git lfs pull
+          # Upstream replaced git-lfs with its own stdlib client (lfs.py, which also backs the device
+          # updater via tools/lfs.sh); use it so CI fetches LFS objects the same way devices do.
+          command: ./lfs.py pull
       - name: Setup
         uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4.0.0 (Node24)
         with:
@@ -82,7 +85,7 @@ jobs:
           max_attempts: 3
           command: ./tools/op.sh setup
       - name: Build openpilot
-        run: scons
+        run: tools/op.sh build
       # Upstream deleted selfdrive/test/setup_xvfb.sh and dropped the xvfb dependency; the
       # raylib UI is now driven headless via RAYLIB_BACKEND. The headless backend links
       # -lGLESv2 -lEGL, which stock GitHub runners do not ship (comma's Namespace runners do).
