@@ -28,16 +28,23 @@ subtle one on the highway, with no gain tables to maintain.
 
 ## ✅ Requirements
 
-- A **comma 3X** running **AGNOS ≥ 18.4**.
+- A **comma 4** (the primary development device) or a comma 3X, running **AGNOS 20.6** (the version this build pins; an older device prompts to update before it will start).
 - An **angle-control Tesla** (Model 3 / Model Y). The feature is Tesla-only and no-ops on other brands.
 
 ## 🚀 Enabling it
 
-1. **Settings → Vehicle → Tesla → Cooperative Steering** (the toggle is editable **offroad only**).
+1. Turn on **Cooperative Steering** (editable **offroad only**):
+   - **comma 4:** Settings → **tesla** → **cooperative steering**.
+   - **comma 3X:** Settings → Vehicle → Tesla → Cooperative Steering.
+   - **Remotely:** the **sunnylink** settings page, Vehicle → Tesla Settings.
 2. Optionally set **MADS Screen Button** (Off / 3 / 4 / 5 fingers; default Off, **5 recommended** — the count
-   is a minimum, so 3 also fires on map-zoom and climate gestures). This setting
+   is a minimum, so 3 also fires on map-zoom and climate gestures). On the comma 4 it's Settings → tesla →
+   mads screen button (shown as 3+ / 4+ / 5+ fingers; Off sits behind a slide-to-confirm). This setting
    only appears on cars wired with the deprecated Tesla harness.
-3. The setting is read at car-init, so it takes effect on the **next ignition / drive cycle**.
+3. The settings are read at car-init, so they take effect on the **next ignition / drive cycle**.
+4. On the comma 4, optionally turn on **vtb hud** (Settings → tesla, or sunnylink): once cooperative steering
+   has engaged, a small onroad readout shows the inertia-comp mode, J, fit progress and the MADS finger minimum.
+   (The comma 3X shows the same readout in its Developer UI.)
 
 Full enable steps, the algorithm deep-dive, the safety model, and the tuning guide:
 
