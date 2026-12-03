@@ -79,6 +79,15 @@ class TestExcessiveActuationGasOverride(unittest.TestCase):
     # Without the re-arm this would trip after MIN_EXCESSIVE_ACTUATION_COUNT frames, not after the buffer.
     self.assertGreater(first, MIN_ENGAGE_BUFFER + MIN_EXCESSIVE_ACTUATION_COUNT - 1)
 
+  def test_decel_buffer_rearms_after_disengage(self):
+    # upstream's #39384 buffer: dropping longActive resets it, so a re-engage gets the full 1 s again
+    check = ExcessiveActuationCheck()
+    self._run(check, MIN_ENGAGE_BUFFER * 2, 0.0)
+    self._run(check, 5, 0.0, long_active=False)
+    verdicts = self._run(check, TRIP_FRAMES, ACCEL_MIN * 2 - 1.0)
+    first = next(i for i, v in enumerate(verdicts) if v is not None)
+    self.assertGreater(first, MIN_ENGAGE_BUFFER + MIN_EXCESSIVE_ACTUATION_COUNT - 1)
+
   def test_no_verdict_when_long_inactive(self):
     check = ExcessiveActuationCheck()
     self.assertTrue(all(v is None for v in self._run(check, TRIP_FRAMES, ACCEL_MIN * 2 - 1.0, long_active=False)))
