@@ -603,6 +603,8 @@ def main():
     print(f"  Estimator verdict: DATA-INFORMED  (observability={best['observability']:.2f})")
     print(f"  Literature band [{J_LIT_LO}, {J_LIT_HI}] -> {'IN BAND' if in_band else 'OUT OF BAND (clamped)'}")
     print(f"  Recommended STEER_INERTIA_J = {round(J_clamped, 3)}  (current placeholder 0.08)")
+    # the sunnylink control steps 0.05..0.15 in 0.005; the fit is not that precise anyway
+    print(f"  sunnylink setting (0.005 grid): TeslaCoopSteeringInertiaJ = {min(max(round(J_clamped / 0.005) * 0.005, 0.05), 0.15):.3f}")
   else:
     print(f"  Estimator verdict: PRIOR-DOMINATED  (observability={best['observability']:.2f}; the data did " +
           "not move J off the prior).")
