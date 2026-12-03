@@ -3,10 +3,10 @@
 # This is ADDITIVE (not in upstream sunnypilot) so it is not a /vtb-sync
 # conflict hotspot. It runs only the jobs that give meaningful signal on
 # stock GitHub runners — lint, unit tests, the opendbc Tesla safety suite
-# (the real gate, which the upstream tests.yaml does not run), and a build
-# of the forked panda firmware (the wake-on-can consumer). The superproject
-# SConstruct does include panda/SConscript, but the unit_tests job is not a
-# firmware gate: panda_build below is the job that must link main.elf.
+# (the real gate, which the upstream tests.yaml does not run), opendbc's own
+# gates (static checks, 100% line+branch coverage, full mutation), and the
+# forked panda firmware build + panda MISRA. Only lint and tesla safety run on
+# a push to the PRIVATE repo; the rest run on PR, dispatch and public pushes.
 #
 # The heavy/infra-bound jobs in tests.yaml (build release, build macOS,
 # UI report, process replay, simulator driving) need comma's self-hosted
@@ -131,7 +131,7 @@ jobs:
             -c /dev/null --noconftest -q
 
   opendbc_gates:
-    name: opendbc coverage + mutation
+    name: opendbc static + coverage + mutation
     runs-on: ubuntu-24.04
     # Upstream opendbc now gates every PR on 100% line AND branch coverage (test.sh) and on a full
     # safety mutation run (mutation.py), and the VTB Tesla/ignition safety code must pass both: they are
