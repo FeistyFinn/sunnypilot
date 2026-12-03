@@ -130,6 +130,30 @@ jobs:
             opendbc/safety/tests/ opendbc/sunnypilot/car/tesla/tests/ opendbc/car/tesla/tests/ \
             -c /dev/null --noconftest -q
 
+  opendbc_gates:
+    name: opendbc coverage + mutation
+    runs-on: ubuntu-24.04
+    # Upstream opendbc now gates every PR on 100% line AND branch coverage (test.sh) and on a full
+    # safety mutation run (mutation.py), and the VTB Tesla/ignition safety code must pass both: they are
+    # what catch a dead branch left behind by a re-expressed hunk, or a VTB check no test can tell apart
+    # from its mutant. opendbc's own CI only fires on its master/PRs, so pushing vtb-rebased runs
+    # nothing -- this job is the only CI copy. Same cost model as unit_tests (skipped on private pushes).
+    if: github.event_name != 'push' || github.repository == 'FeistyFinn/sunnypilot'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: true
+      - name: 100% line + branch coverage (upstream test.sh)
+        timeout-minutes: 30
+        working-directory: opendbc_repo
+        run: ./opendbc/safety/tests/test.sh
+      - name: Safety mutation tests (upstream mutation.py)
+        timeout-minutes: 60
+        working-directory: opendbc_repo
+        run: |
+          source setup.sh
+          python opendbc/safety/tests/mutation.py
+
   panda_build:
     name: panda firmware build
     runs-on: ubuntu-24.04
@@ -168,3 +192,14 @@ jobs:
           source .venv/bin/activate
           python3 -c "import opendbc; print('opendbc INCLUDE_PATH:', opendbc.INCLUDE_PATH)"
           scons -j$(nproc)
+      # panda's MISRA run is the ONLY MISRA coverage of opendbc's ignition.h (opendbc's own misra/main.c
+      # includes safety.h alone), where the VTB DI_gear ignition and wake_on_can live. It caught a real
+      # 10.4 there in 2026-11. Reuse the build above.
+      - name: MISRA (firmware against our opendbc)
+        working-directory: panda
+        env:
+          PYTHONPATH: ${{ github.workspace }}/opendbc_repo
+          SKIP_BUILD: 1
+        run: |
+          source .venv/bin/activate
+          tests/misra/test_misra.sh
