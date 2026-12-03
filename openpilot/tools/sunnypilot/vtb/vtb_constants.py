@@ -3,7 +3,8 @@
 Single source of truth for the thresholds shared across the VTB tools
 (fit_steer_inertia, analyze_shadow, live_watch, transcribe_events, logio). Kept
 deliberately import-light (stdlib only — no cereal / opendbc / raylib) so headless
-tools like live_watch can import it without a display or car toolchain on PATH.
+tools like live_watch can import it without a display or car toolchain on PATH. Its one
+import, device_profile, is stdlib-only too.
 
 NOTE: DT_LAT_CTRL is intentionally NOT here — it derives from opendbc
 `CarControllerParams.STEER_STEP` + `common.realtime.DT_CTRL`, which would drag opendbc
@@ -13,6 +14,8 @@ The VTB_* fit/FF thresholds mirror the DevUI's
 selfdrive/ui/sunnypilot/onroad/developer_ui/vtb_fit.py — if you retune them there,
 mirror the change here (that module can't be imported headless: it pulls in raylib).
 """
+
+from openpilot.tools.sunnypilot.vtb import device_profile
 
 # steering-torque thresholds (mirror opendbc coop_steering.py)
 DEADZONE_NM = 0.5              # STEER_OVERRIDE_MIN_TORQUE — hands-off torque gate
@@ -32,7 +35,27 @@ FF_ON_NM = 0.05             # |tauInertia| above this -> ff_engaged
 FF_OFF_NM = 0.01            # |tauInertia| below this -> ff_idle (hysteresis)
 GUARD_EPS = 1e-6           # a deadzone-guard violation is |tauInertia| > this while in-deadzone
 
-# Single local rlog root: all pulled drives live under realdata (the legacy secondary
-# shadow store was consolidated into it on 2026-06-25). A 1-tuple so the resolver loops
-# stay unchanged. (Fixes the stale 2-tuple that lingered in fit.)
-LOCAL_LOG_ROOTS = ("~/.comma/media/0/realdata",)
+# Local rlog roots, one per device profile (device_profile.py), default device first; historical
+# roots stay readable. Without a profile file this is the single historical root, exactly as before.
+# logio resolves lazily through device_profile (so --device and $VTB_DEVICES_FILE take effect);
+# this import-time tuple is kept for callers that only print it.
+LOCAL_LOG_ROOTS = device_profile.roots_tuple()
+
+# Per-hardware facts keyed by InitData.DeviceType (public: derivable from any rlog's initData).
+# Thermal bands mirror openpilot/system/hardware/hardwared.py THERMAL_BANDS; fan_offset mirrors
+# fan_controller.py OFFSET (the fan setpoint is raised 5 C on tici/tizi); has_ambient = the
+# deviceState carries a real intakeTempC (the mici thermal config defines intake/exhaust zones).
+DEVICE_HW: dict[str, dict] = {
+  "tici": {"label": "comma three", "ok_max_c": 96.0, "overheated_c": (88.0, 107.0), "critical_c": 94.0,
+           "has_ambient": False, "fan_offset": 5, "ui": "big"},
+  "tizi": {"label": "comma 3X", "ok_max_c": 96.0, "overheated_c": (88.0, 107.0), "critical_c": 94.0,
+           "has_ambient": False, "fan_offset": 5, "ui": "big"},
+  "mici": {"label": "comma 4", "ok_max_c": 100.0, "overheated_c": (92.0, 107.0), "critical_c": 98.0,
+           "has_ambient": True, "fan_offset": 0, "ui": "mici"},
+}
+DEFAULT_DEVICE_TYPE = "tizi"   # routes with no initData predate the comma 4: treat them as 3X
+
+
+def device_hw(device_type: str | None) -> dict:
+  """DEVICE_HW row for a deviceType string, falling back to the 3X row for unknown/missing types."""
+  return DEVICE_HW.get(device_type or DEFAULT_DEVICE_TYPE, DEVICE_HW[DEFAULT_DEVICE_TYPE])

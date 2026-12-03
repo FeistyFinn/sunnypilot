@@ -1,0 +1,162 @@
+"""
+Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
+
+This file is part of sunnypilot and is licensed under the MIT License.
+See the LICENSE.md file in the root directory for more details.
+
+Tests for the VTB device-profile loader + identity guard (openpilot/tools/sunnypilot/vtb/device_profile.py).
+Every test points $VTB_DEVICES_FILE at a synthetic profile (or a missing path), so the result never
+depends on a private profile file being present in the checkout.
+"""
+import contextlib
+import io
+import json
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+from openpilot.tools.sunnypilot.vtb import device_profile as dp
+
+PROFILE = {
+  "_comment": "ignored",
+  "default": "new",
+  "devices": {
+    "new": {"label": "new device", "model": "comma mici", "device_type": "mici", "dongle_id": "0123456789abcdef",
+            "hostname": "host-new", "hosts": {"wifi": "dev@new-wifi"}, "log_root": "ROOT_NEW",
+            "disable_updates": True},
+    "old": {"label": "old device", "model": "comma tizi", "device_type": "tizi", "log_root": "ROOT_OLD",
+            "retired": True, "hosts": {}},
+  },
+}
+GOOD_PROBE = ("model=comma mici\ndongle=0123456789abcdef\ndisable_updates=1\nonroad=0\nhostname=host-new\n" +
+              "origin=https://example.invalid/fork\nagnos=20.6\n")
+
+
+class TestDeviceProfile(unittest.TestCase):
+  def setUp(self):
+    self._td = tempfile.TemporaryDirectory()
+    self.addCleanup(self._td.cleanup)
+    self.root_new = os.path.join(self._td.name, "new", "realdata")
+    self.root_old = os.path.join(self._td.name, "old", "realdata")
+    prof = json.loads(json.dumps(PROFILE))
+    prof["devices"]["new"]["log_root"] = self.root_new
+    prof["devices"]["old"]["log_root"] = self.root_old
+    self.path = os.path.join(self._td.name, "devices.json")
+    with open(self.path, "w") as f:
+      json.dump(prof, f)
+    patcher = mock.patch.dict(os.environ, {dp.PROFILE_ENV: self.path})
+    patcher.start()
+    self.addCleanup(patcher.stop)
+
+  def _cli(self, *argv, stdin=""):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), mock.patch("sys.stdin", io.StringIO(stdin)):
+      rc = dp._main(["device_profile.py", *argv])
+    return rc, out.getvalue(), err.getvalue()
+
+  def test_fallback_without_profile_file(self):
+    with mock.patch.dict(os.environ, {dp.PROFILE_ENV: os.path.join(self._td.name, "missing.json")}):
+      self.assertEqual(dp.log_roots(), {dp.FALLBACK_NAME: dp.FALLBACK_ROOT})
+      self.assertEqual(dp.roots_tuple(), (dp.FALLBACK_ROOT,))
+      self.assertEqual(dp.default_name(), dp.FALLBACK_NAME)
+
+  def test_load_order_and_fields(self):
+    cfg = dp.load()
+    self.assertEqual(cfg["default"], "new")
+    self.assertEqual(dp.names(cfg), ["new", "old"])                  # default first
+    self.assertEqual(list(dp.log_roots()), ["new", "old"])
+    self.assertEqual(dp.log_roots("old"), {"old": self.root_old})
+    self.assertEqual(dp.get("new", "hosts.wifi"), "dev@new-wifi")
+    self.assertIsNone(dp.get("new", "hosts.lte"))
+    with self.assertRaises(dp.ProfileError):
+      dp.log_roots("nope")
+
+  def test_malformed_profile_is_loud(self):
+    with open(self.path, "w") as f:
+      f.write("{not json")
+    with self.assertRaises(dp.ProfileError):
+      dp.load()
+    with open(self.path, "w") as f:
+      json.dump({"default": "ghost", "devices": {"a": {"log_root": "x"}}}, f)
+    with self.assertRaises(dp.ProfileError):
+      dp.load()
+
+  def test_host_refuses_retired_device(self):
+    self.assertEqual(dp.host("new"), "dev@new-wifi")
+    with self.assertRaises(dp.ProfileError):
+      dp.host("old")
+    with self.assertRaises(dp.ProfileError):
+      dp.host("new", "lte")
+
+  def test_device_for_path_and_dongle(self):
+    seg = os.path.join(self.root_old, "abc--0", "rlog.zst")
+    self.assertEqual(dp.device_for_path(seg), "old")
+    self.assertEqual(dp.device_for_path(os.path.join(self.root_new, "x--1")), "new")
+    self.assertIsNone(dp.device_for_path(os.path.join(self._td.name, "elsewhere")))
+    self.assertEqual(dp.by_dongle("0123456789abcdef"), "new")
+    self.assertIsNone(dp.by_dongle("ffffffffffffffff"))
+
+  def test_identity_check_pass(self):
+    problems, warnings = dp.identity_check(dp.device("new"), dp.parse_probe(GOOD_PROBE), require_offroad=True)
+    self.assertEqual(problems, [])
+    self.assertEqual(warnings, [])
+
+  def test_identity_check_wrong_device(self):
+    probe = dp.parse_probe(GOOD_PROBE.replace("comma mici", "comma tizi").replace("0123456789abcdef", "fedcba9876543210"))
+    problems, _ = dp.identity_check(dp.device("new"), probe)
+    self.assertEqual(len(problems), 2)
+    self.assertTrue(any("model" in p for p in problems))
+    self.assertTrue(any("DongleId" in p for p in problems))
+
+  def test_identity_check_disable_updates_and_onroad(self):
+    probe = dp.parse_probe(GOOD_PROBE.replace("disable_updates=1", "disable_updates=").replace("onroad=0", "onroad=1"))
+    problems, _ = dp.identity_check(dp.device("new"), probe)
+    self.assertEqual(len(problems), 1)                                  # onroad only matters when required
+    assert "DisableUpdates" in problems[0]
+    problems, _ = dp.identity_check(dp.device("new"), probe, require_offroad=True)
+    self.assertEqual(len(problems), 2)
+    self.assertTrue(any("ONROAD" in p for p in problems))
+
+  def test_identity_check_empty_probe_and_retired(self):
+    problems, _ = dp.identity_check(dp.device("new"), {})
+    self.assertTrue(problems)
+    problems, _ = dp.identity_check(dp.device("old"), dp.parse_probe(GOOD_PROBE.replace("comma mici", "comma tizi")))
+    self.assertTrue(any("retired" in p for p in problems))
+
+  def test_hostname_mismatch_is_only_a_warning(self):
+    problems, warnings = dp.identity_check(dp.device("new"), dp.parse_probe(GOOD_PROBE.replace("host-new", "host-x")))
+    self.assertEqual(problems, [])
+    self.assertEqual(len(warnings), 1)
+
+  def test_parse_probe_strips_nul_and_ignores_noise(self):
+    probe = dp.parse_probe("garbage\nmodel=comma mici\x00\n\nk=v=w\n")
+    self.assertEqual(probe["model"], "comma mici")
+    self.assertEqual(probe["k"], "v=w")
+
+  def test_probe_cmd_is_read_only(self):
+    for forbidden in ("git status", "git diff", "capnp", " > ", "rm ", "reboot"):
+      assert forbidden not in dp.PROBE_CMD
+    for key in ("model=", "dongle=", "disable_updates=", "onroad=", "agnos="):
+      assert key in dp.PROBE_CMD
+
+  def test_cli(self):
+    self.assertEqual(self._cli("default")[1].strip(), "new")
+    self.assertEqual(self._cli("host", "new")[1].strip(), "dev@new-wifi")
+    rc, _, err = self._cli("host", "old")
+    self.assertEqual(rc, 1)
+    assert "retired" in err
+    rc, out, _ = self._cli("roots", "--json")
+    self.assertEqual(rc, 0)
+    self.assertEqual([r["device"] for r in json.loads(out)], ["new", "old"])
+    self.assertEqual(self._cli("root", "old")[1].strip(), self.root_old)
+    self.assertEqual(self._cli("get", "new", "hosts.lte")[0], 1)
+    self.assertEqual(self._cli("check", "new", "--offroad", stdin=GOOD_PROBE)[0], 0)
+    rc, _, err = self._cli("check", "new", stdin=GOOD_PROBE.replace("comma mici", "comma tizi"))
+    self.assertEqual(rc, 1)
+    assert "refusing" in err
+    self.assertEqual(self._cli("bogus")[0], 2)
+
+
+if __name__ == "__main__":
+  unittest.main()

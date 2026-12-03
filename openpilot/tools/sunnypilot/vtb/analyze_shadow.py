@@ -24,9 +24,11 @@ The telemetry is self-contained: the raw driver torque is reconstructed as
 for the FF analysis. vEgo (for speed context) is pulled from carState by nearest-time.
 
 Usage:
-  python openpilot/tools/sunnypilot/vtb/analyze_shadow.py                       # all routes under the dir
-  python openpilot/tools/sunnypilot/vtb/analyze_shadow.py --dir ~/.comma/media/0/realdata
+  python openpilot/tools/sunnypilot/vtb/analyze_shadow.py                       # every route in every profile root
+  python openpilot/tools/sunnypilot/vtb/analyze_shadow.py --device <name>       # one device profile's root
+  python openpilot/tools/sunnypilot/vtb/analyze_shadow.py --dir <log root>      # an explicit root
   python openpilot/tools/sunnypilot/vtb/analyze_shadow.py --routes ROUTE_ID
+Each route block is tagged with the device profile whose root holds it (device=<name>).
 """
 from __future__ import annotations
 
@@ -47,9 +49,7 @@ except ModuleNotFoundError:
 import numpy as np
 
 from openpilot.tools.sunnypilot.vtb import logio
-from openpilot.tools.sunnypilot.vtb.vtb_constants import DEADZONE_NM, LOCAL_LOG_ROOTS
-
-DEFAULT_DIR = LOCAL_LOG_ROOTS[0]   # single local root; DEADZONE_NM re-exported (transcribe imports it)
+from openpilot.tools.sunnypilot.vtb.vtb_constants import DEADZONE_NM   # re-exported (transcribe imports it)
 
 
 def deadzone(x: np.ndarray, dz: float = DEADZONE_NM) -> np.ndarray:
@@ -57,8 +57,9 @@ def deadzone(x: np.ndarray, dz: float = DEADZONE_NM) -> np.ndarray:
   return x - np.clip(x, -dz, dz)
 
 
-def find_routes(root: str, routes: list[str] | None) -> dict[str, list[str]]:
-  return logio.group_routes(roots=(root,), routes_filter=routes)
+def find_routes(root: str | None, routes: list[str] | None, device: str | None = None) -> dict[str, list[str]]:
+  """{route: rlog paths} under an explicit `root`, else under the device-profile roots (`device` narrows)."""
+  return logio.group_routes(roots=(root,) if root else None, routes_filter=routes, device=device)
 
 
 # carStateSP.coopSteering columns in fixed order (the POOLED concat relies on this key set)
@@ -137,6 +138,8 @@ def analyze(d: dict, label: str) -> dict:
 def fmt(r: dict) -> str:
   head = f"\n### {r['label']}  (n={r['n']} carStateSP frames"
   head += f", {r.get('dur_min', 0):.1f} min)" if r["n"] else ")"
+  if r.get("device"):
+    head += f"  device={r['device']}"
   L = [head]
   if not r["n"]:
     return L[0] + "\n  (no carStateSP telemetry found)"
@@ -161,22 +164,29 @@ def fmt(r: dict) -> str:
 
 def main():
   ap = argparse.ArgumentParser(description="Analyze VTB inertia-comp shadow-mode telemetry from drive rlogs")
-  ap.add_argument("--dir", default=DEFAULT_DIR, help=f"dir with <route>--<seg>/rlog.zst (default {DEFAULT_DIR})")
+  ap.add_argument("--dir", default=None, help="dir with <route>--<seg>/rlog.zst (default: the device-profile log roots)")
+  ap.add_argument("--device", default=None, help="device profile whose log root to scan (default: every profile root)")
   ap.add_argument("--routes", nargs="*", default=None, help="route names to include (default: all)")
   args = ap.parse_args()
 
-  routes = find_routes(args.dir, args.routes)
+  where = os.path.expanduser(args.dir) if args.dir else ", ".join(logio.profile_roots(args.device).values())
+  routes = find_routes(args.dir, args.routes, args.device)
   if not routes:
-    raise SystemExit(f"no rlog.zst found under {os.path.expanduser(args.dir)}")
+    raise SystemExit(f"no rlog.zst found under {where}")
 
   print("=" * 88)
-  print(f"VTB shadow-mode analysis  |  dir={os.path.expanduser(args.dir)}  deadzone={DEADZONE_NM}Nm")
+  print(f"VTB shadow-mode analysis  |  dir={where}  deadzone={DEADZONE_NM}Nm")
   print(f"routes: {list(routes)}")
   print("=" * 88)
 
   loaded = {name: load_route(paths) for name, paths in routes.items()}
   for name, d in loaded.items():
-    print(fmt(analyze(d, name)))
+    r = analyze(d, name)
+    r["device"] = logio.device_of(routes[name][0])
+    block = fmt(r)
+    if not r["n"]:   # say WHY there is no telemetry: a stock route never logs carStateSP
+      block += f"\n  ({logio.describe_provenance(logio.route_provenance(routes[name]))})"
+    print(block)
 
   # pooled
   if len(loaded) > 1:
