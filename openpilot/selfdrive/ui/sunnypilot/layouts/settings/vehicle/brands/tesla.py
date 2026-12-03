@@ -46,8 +46,8 @@ class TeslaSettings(BrandSettings):
       "The selected count is a minimum -- 3 Finger also triggers on 4- and 5-finger gestures, " +
       "so a higher setting avoids accidental toggles from map zoom or climate swipes. " +
       "Off disables the gesture entirely. " +
-      "<b>Note: setting this to Off resets your MADS settings to their defaults and does not restore " +
-      "them if you turn the gesture back on.</b>"
+      "<b>Note: Off leaves no other way to toggle MADS, so it forces Steering Mode on Brake to Disengage and " +
+      "Unified Engagement Mode on, and picking a finger count again does not restore your previous MADS settings.</b>"
     )
 
     enable_offroad_msg = tr("Enable \"Always Offroad\" in Device panel, or turn vehicle off to toggle.")
