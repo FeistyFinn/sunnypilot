@@ -1,0 +1,86 @@
+"""
+Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
+
+This file is part of sunnypilot and is licensed under the MIT License.
+See the LICENSE.md file in the root directory for more details.
+
+MadsSettingsLayout._mads_limited_settings() used to be a hand-duplicated twin of the device's
+get_mads_limited_brands(), and had no test at all. It now resolves the brand (UI-specific: bundle-first while
+offroad) and calls the shared helpers.is_mads_limited(). These tests pin both halves, GL-free (the staticmethod
+under test never builds a widget).
+"""
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+from opendbc.sunnypilot.car.tesla.values import MadsScreenButtonType, TeslaFlagsSP
+from openpilot.selfdrive.ui.sunnypilot.layouts.settings.steering_sub_layouts import mads_settings
+from openpilot.selfdrive.ui.sunnypilot.layouts.settings.steering_sub_layouts.mads_settings import MadsSettingsLayout
+from openpilot.sunnypilot.mads.helpers import MadsSteeringModeOnBrake
+
+
+def _params(values: dict):
+  """Per-KEY params mock. MadsScreenButtonType.OFF and MadsSteeringModeOnBrake.REMAIN_ACTIVE are both 0, so a
+  blanket return_value would answer both keys and make an Off selection indistinguishable from Remain Active."""
+  params = mock.MagicMock()
+  params.get = mock.MagicMock(side_effect=lambda key, **kw: values.get(key))
+  return params
+
+
+class TestMadsSettingsLimited(unittest.TestCase):
+  def _patch_ui_state(self, *, offroad: bool, bundle_brand: str | None, cp_brand: str | None, cp_sp_flags: int | None,
+                      screen_button: int = MadsScreenButtonType.FIVE_FINGER):
+    values = {
+      "CarPlatformBundle": {"brand": bundle_brand} if bundle_brand is not None else None,
+      "TeslaMadsScreenButton": screen_button,
+      "MadsSteeringMode": MadsSteeringModeOnBrake.REMAIN_ACTIVE,
+    }
+    state = mads_settings.ui_state
+    for attr, value in (("params", _params(values)),
+                        ("CP", SimpleNamespace(brand=cp_brand) if cp_brand is not None else None),
+                        ("CP_SP", SimpleNamespace(flags=cp_sp_flags) if cp_sp_flags is not None else None),
+                        ("is_offroad", lambda: offroad)):
+      patcher = mock.patch.object(state, attr, value, create=True)
+      patcher.start()
+      self.addCleanup(patcher.stop)
+
+  def test_vehicle_bus_tesla_off_is_limited(self):
+    self._patch_ui_state(offroad=True, bundle_brand=None, cp_brand="tesla", cp_sp_flags=TeslaFlagsSP.HAS_VEHICLE_BUS,
+                         screen_button=MadsScreenButtonType.OFF)
+    self.assertTrue(MadsSettingsLayout._mads_limited_settings())
+
+  def test_vehicle_bus_tesla_finger_count_is_full(self):
+    self._patch_ui_state(offroad=True, bundle_brand=None, cp_brand="tesla", cp_sp_flags=TeslaFlagsSP.HAS_VEHICLE_BUS,
+                         screen_button=MadsScreenButtonType.THREE_FINGER)
+    self.assertFalse(MadsSettingsLayout._mads_limited_settings())
+
+  def test_tesla_before_car_seen_is_limited(self):
+    # CP_SP is None until CarParamsSPPersistent exists: no evidence of the vehicle bus -> limited.
+    self._patch_ui_state(offroad=True, bundle_brand="tesla", cp_brand=None, cp_sp_flags=None)
+    self.assertTrue(MadsSettingsLayout._mads_limited_settings())
+
+  def test_bundle_brand_wins_offroad(self):
+    # A platform picked in the selector applies before the car is seen: bundle says rivian, CP still says toyota.
+    self._patch_ui_state(offroad=True, bundle_brand="rivian", cp_brand="toyota", cp_sp_flags=0)
+    self.assertTrue(MadsSettingsLayout._mads_limited_settings())
+
+  def test_cp_brand_used_onroad(self):
+    # Onroad the bundle is ignored; the live car's brand decides.
+    self._patch_ui_state(offroad=False, bundle_brand="rivian", cp_brand="toyota", cp_sp_flags=0)
+    self.assertFalse(MadsSettingsLayout._mads_limited_settings())
+
+  def test_decision_is_delegated_to_the_shared_predicate(self):
+    """Structural lock: the panel must CALL helpers.is_mads_limited (not re-inline it), with the resolved brand,
+    the vehicle-bus bit, and a lazy getter for the screen button."""
+    self._patch_ui_state(offroad=True, bundle_brand=None, cp_brand="tesla", cp_sp_flags=TeslaFlagsSP.HAS_VEHICLE_BUS,
+                         screen_button=MadsScreenButtonType.FOUR_FINGER)
+    sentinel = object()
+    with mock.patch.object(mads_settings, "is_mads_limited", return_value=sentinel) as shared:
+      self.assertIs(MadsSettingsLayout._mads_limited_settings(), sentinel)
+    brand, has_vehicle_bus, getter = shared.call_args.args
+    self.assertEqual((brand, has_vehicle_bus), ("tesla", True))
+    self.assertEqual(getter(), MadsScreenButtonType.FOUR_FINGER)
+
+
+if __name__ == "__main__":
+  unittest.main()
