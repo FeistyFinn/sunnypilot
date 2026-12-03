@@ -46,7 +46,8 @@ class StripTestCase(unittest.TestCase):
     self.clock = _Clock()
     self.received = True
     self.state = SimpleNamespace(started=True, started_time=1.0, CP=SimpleNamespace(brand="tesla"),
-                                 CP_SP=SimpleNamespace(flags=TeslaFlagsSP.HAS_VEHICLE_BUS | TeslaFlagsSP.MADS_SCREEN_BUTTON_5_FINGER),
+                                 CP_SP=SimpleNamespace(flags=TeslaFlagsSP.HAS_VEHICLE_BUS | TeslaFlagsSP.MADS_SCREEN_BUTTON_5_FINGER,
+                                                       teslaCoopSteeringInertiaJ=0.0),
                                  sm=_sm(_coop(active=False)))
     for attr in ('started', 'started_time', 'CP', 'CP_SP', 'sm'):
       self._start(mock.patch.object(ui_state, attr, getattr(self.state, attr), create=True))
@@ -185,10 +186,21 @@ class TestReadout(StripTestCase):
     self.frame(_sm(_coop(j=0.1234)))
     self.assertEqual(self.strip.rows()[0], [("VTB", "SHADOW", mock.ANY), ("J", "0.123", mock.ANY)])
 
+  def test_j_falls_back_to_the_configured_value_while_not_steering(self):
+    # The FF zeroes inertiaJUsed whenever lateral is inactive; showing 0.000 then would read as "J is zero".
+    self.frame(_sm(_coop(j=0.0)))
+    self.assertEqual(self.strip.rows()[0][1][:2], ("J", "0.080"))       # configured 0 -> the module default
+    ui_state.CP_SP = SimpleNamespace(flags=TeslaFlagsSP.HAS_VEHICLE_BUS, teslaCoopSteeringInertiaJ=0.1)
+    self.clock.t += PARAM_REFRESH_S
+    self.frame(_sm(_coop(j=0.0)))
+    self.assertEqual(self.strip.rows()[0][1][:2], ("J", "0.100"))
+    self.frame(_sm(_coop(j=0.125)))
+    self.assertEqual(self.strip.rows()[0][1][:2], ("J", "0.125"))       # the FF's own value wins while steering
+
   def test_mads_floor_shown_only_when_set(self):
     self.frame(_sm(_coop(active=True)))
     self.assertEqual(self.strip.rows()[1][1][:2], ("MADS", "5+"))
-    ui_state.CP_SP = SimpleNamespace(flags=TeslaFlagsSP.HAS_VEHICLE_BUS)  # gesture Off
+    ui_state.CP_SP = SimpleNamespace(flags=TeslaFlagsSP.HAS_VEHICLE_BUS, teslaCoopSteeringInertiaJ=0.0)  # gesture Off
     self.clock.t += PARAM_REFRESH_S
     self.frame()
     self.assertEqual([pair[0] for pair in self.strip.rows()[1]], ["FIT"])
@@ -224,6 +236,15 @@ class TestRender(StripTestCase):
     box = bg.call_args.args[0]
     self.assertAlmostEqual(box.x + box.width, self.RECT.x + self.RECT.width - vtb_strip.RIGHT_INSET)
     self.assertEqual(text.call_count, 2 * 4)  # label + value for VTB, J, FIT, MADS
+
+  def test_skipped_when_the_view_is_too_narrow(self):
+    # Navigation narrows the camera view to ~275 px at x=0; the strip would clip and sit under the DMoji.
+    self.frame(_sm(_coop(active=True)))
+    with mock.patch.object(vtb_strip, 'measure_text_cached', return_value=SimpleNamespace(x=60.0, y=20.0)), \
+         mock.patch.object(vtb_strip.rl, 'draw_rectangle_rounded') as bg, mock.patch.object(vtb_strip.rl, 'draw_text_ex') as text:
+      self.strip.render(vtb_strip.rl.Rectangle(0.0, 0.0, 275.0, 240.0))
+    bg.assert_not_called()
+    text.assert_not_called()
 
   def test_yields_while_top_of_screen_is_taken(self):
     self.frame(_sm(_coop(active=True)))

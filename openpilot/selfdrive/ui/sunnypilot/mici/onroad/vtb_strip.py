@@ -7,14 +7,17 @@ See the LICENSE.md file in the root directory for more details.
 Compact VTB / MADS readout for the comma 4 (mici) onroad HUD -- the mici counterpart of the 3X Developer UI's
 VTB trio, so in-car testing keeps a live on-screen signal with no logger running on the device.
 
-Two rows in the top-right corner of the camera view, clear of the set-speed box (top-left), the confidence ball
-(right edge) and the blind-spot icons (from y=100):
-  VTB <mode>   J <inertiaJUsed>
+Two rows in the top-right corner of the camera view, clear of the confidence ball (right edge) and the blind-spot
+icons (from y=100):
+  VTB <mode>   J <J>
   FIT <n>/200  MADS <floor>+
 
-Shown only when TeslaVtbHud is on, the car is a Tesla, and coop steering has been active this onroad session
-(sticky; reset when ui_state.started_time is re-stamped). It yields to upstream's top-of-screen elements: it fades
-out while an alert is up or the set-speed box is drawn (a few seconds after engaging / changing the set speed).
+Shown when TeslaVtbHud is on, the car is a Tesla and the drive started with cooperative steering ENABLED: coopActive
+is the per-drive COOP_STEERING flag (latched at car start), not "openpilot is steering", so the gate is sticky per
+session (reset when ui_state.started_time is re-stamped) and SHADOW shows from the start of such a drive. J is the
+inertiaJUsed the FF actually used, or the configured J while openpilot is not steering (the FF zeroes it then).
+It yields to upstream's top-of-screen elements: it fades out while an alert is up or the set-speed box is drawn,
+and it is not drawn at all when the camera view is too narrow for it beside the left column (navigation shown).
 """
 import time
 from collections.abc import Callable
@@ -41,6 +44,10 @@ _FINGER_FLOOR_FLAGS = (
 
 # Layout (px, mici 536x240). RIGHT_INSET clears the confidence ball: radius 16 + margin 10 on the right edge.
 RIGHT_INSET = 52
+# The strip must start right of the left column (LEFT_COLUMN_WIDTH 92, where the DMoji is drawn after us); with
+# navigation shown the camera view narrows to ~275 px and there is no room, so the strip is skipped.
+MIN_LEFT_CLEARANCE = 100
+STEER_INERTIA_J_DEFAULT = 0.08  # opendbc coop_steering.STEER_INERTIA_J: what a configured J of 0 means
 TOP_INSET = 10
 PAD_X = 10
 PAD_Y = 4
@@ -77,6 +84,7 @@ class VtbHudStrip:
     # per-session state
     self._started_time: float | None = None
     self._coop_seen = False
+    self._configured_j = STEER_INERTIA_J_DEFAULT
     self.fit = VtbFitAccumulator()
 
     # per-frame snapshot of what to draw
@@ -105,6 +113,8 @@ class VtbHudStrip:
     self._enabled = self._params.get_bool("TeslaVtbHud")
     self._is_tesla = ui_state.CP is not None and ui_state.CP.brand == "tesla"
     self._finger_floor = mads_finger_floor(ui_state.CP_SP.flags) if ui_state.CP_SP is not None else None
+    configured = ui_state.CP_SP.teslaCoopSteeringInertiaJ if ui_state.CP_SP is not None else 0.0
+    self._configured_j = configured if configured > 0 else STEER_INERTIA_J_DEFAULT
 
   def update(self) -> None:
     """Call exactly once per UI frame (the FIT accumulator integrates frame time)."""
@@ -126,7 +136,7 @@ class VtbHudStrip:
     self._coop_seen = self._coop_seen or coop.coopActive
     self.fit.update(coop, sm['carState'], rl.get_frame_time())
     self.mode = vtb_mode(coop)
-    self.j = coop.inertiaJUsed
+    self.j = coop.inertiaJUsed if coop.inertiaJUsed > 0 else self._configured_j
     self.fit_status = vtb_fit_status(coop, self.fit.n)
 
   def rows(self) -> list[list[tuple[str, str, rl.Color]]]:
@@ -156,6 +166,8 @@ class VtbHudStrip:
     width = max(self._row_width(row) for row in rows) + 2 * PAD_X
     height = len(rows) * row_h + (len(rows) - 1) * ROW_GAP + 2 * PAD_Y
     x = rect.x + rect.width - RIGHT_INSET - width
+    if x < rect.x + MIN_LEFT_CLEARANCE:
+      return  # camera view too narrow (navigation shown): it would clip and sit under the DMoji
     y = rect.y + TOP_INSET
 
     def faded(color: rl.Color) -> rl.Color:
