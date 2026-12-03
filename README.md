@@ -42,8 +42,8 @@ subtle one on the highway, with no gain tables to maintain.
    mads screen button (shown as 3+ / 4+ / 5+ fingers; Off sits behind a slide-to-confirm). This setting
    only appears on cars wired with the deprecated Tesla harness.
 3. The settings are read at car-init, so they take effect on the **next ignition / drive cycle**.
-4. On the comma 4, optionally turn on **vtb hud** (Settings → tesla, or sunnylink): once cooperative steering
-   has engaged, a small onroad readout shows the inertia-comp mode, J, fit progress and the MADS finger minimum.
+4. On the comma 4, optionally turn on **vtb hud** (Settings → tesla, or sunnylink): on drives with cooperative
+   steering enabled, a small onroad readout shows the inertia-comp mode, J, fit progress and the MADS finger minimum.
    (The comma 3X shows the same readout in its Developer UI.)
 
 Full enable steps, the algorithm deep-dive, the safety model, and the tuning guide:
