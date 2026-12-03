@@ -7,6 +7,7 @@ See the LICENSE.md file in the root directory for more details.
 import raylib_nb as rl
 
 from openpilot.selfdrive.ui.mici.onroad.hud_renderer import HudRenderer
+from openpilot.selfdrive.ui.sunnypilot.mici.onroad.vtb_strip import VtbHudStrip
 from openpilot.selfdrive.ui.sunnypilot.onroad.blind_spot_indicators import BlindSpotIndicators
 from openpilot.selfdrive.ui.ui_state import ui_state
 
@@ -15,11 +16,13 @@ class HudRendererSP(HudRenderer):
   def __init__(self):
     super().__init__()
     self.blind_spot_indicators = BlindSpotIndicators()
+    self.vtb_strip = VtbHudStrip()
     self._sp_engaged: bool = False
 
   def _update_state(self) -> None:
     super()._update_state()
     self.blind_spot_indicators.update()
+    self.vtb_strip.update()  # once per frame: it integrates the FIT meter's frame time
 
     sp_engaged = ui_state.engaged
     if sp_engaged != self._sp_engaged:
@@ -29,3 +32,6 @@ class HudRendererSP(HudRenderer):
   def _render(self, rect: rl.Rectangle) -> None:
     super()._render(rect)
     self.blind_spot_indicators.render(rect)
+    # yield the top of the screen to alerts and to the set-speed box (drawn by super()._render just above)
+    self.vtb_strip.set_can_draw(self._can_draw_top_icons and not self.drawing_top_icons())
+    self.vtb_strip.render(rect)
