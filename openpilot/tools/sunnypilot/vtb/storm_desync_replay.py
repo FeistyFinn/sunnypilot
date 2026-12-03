@@ -20,7 +20,7 @@ and reports every frame where openpilot wants lateral but the panda has NOT gran
 precondition for the storm. With the fix (panda uses `>= N` with the threaded N) the two layers agree
 and there is no sustained desync window. Run it for N in {3,4,5} and on today's route once pulled.
 
-Build/deps: the safety lib compiles on macOS via the opendbc venv recipe (see the project docs):
+Build/deps: the safety lib compiles on macOS via the opendbc venv recipe:
   cd opendbc_repo && uv venv && uv pip install -e . numpy cffi pytest pytest-xdist
   PYTHONPATH=$(pwd) .venv/bin/python ../openpilot/tools/sunnypilot/vtb/storm_desync_replay.py <seg> [<seg> ...] [--fingers 3]
 On the device:
@@ -165,7 +165,9 @@ def main(argv) -> int:
       segs.append(argv[i])
       i += 1
   if not segs:
-    segs = [f"/data/media/0/realdata/ROUTE_ID--{s}" for s in (0, 1, 2)]
+    # segments are required: the old fallback named one historical route's on-device paths
+    print("usage: storm_desync_replay.py <seg> [<seg> ...] [--fingers N]", file=sys.stderr)
+    return 1
   return replay(segs, fingers)
 
 

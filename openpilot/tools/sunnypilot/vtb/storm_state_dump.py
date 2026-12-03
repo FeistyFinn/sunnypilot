@@ -61,8 +61,8 @@ def main(seg_paths):
 
 
 if __name__ == "__main__":
-  sys.exit(main(sys.argv[1:] or [
-    "/data/media/0/realdata/ROUTE_ID--0",
-    "/data/media/0/realdata/ROUTE_ID--1",
-    "/data/media/0/realdata/ROUTE_ID--2",
-  ]))
+  # Segment dirs are required: the old fallback pointed at one historical route's on-device paths,
+  # which exist on no current device.
+  if not sys.argv[1:]:
+    sys.exit("usage: storm_state_dump.py <segment dir> [<segment dir> ...]   (e.g. /data/media/0/realdata/<route>--0)")
+  sys.exit(main(sys.argv[1:]))
