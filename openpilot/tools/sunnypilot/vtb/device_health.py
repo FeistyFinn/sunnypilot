@@ -9,19 +9,26 @@ it needs is in both EXCEPT modelV2 (rlog-only), so model-loop timing reads '-' o
 
 Design constraints (validated against source + real rlogs):
  - Data is ONROAD-ONLY: loggerd runs only while `deviceState.started` is True, so there is no
-   offroad/idle population and no ambient sensor on the comma 3X (intakeTempC reads 0.0). The
-   thermal verdict is therefore ambient-INDEPENDENT: the device's own thermalStatus bands +
-   fan-100% saturation + absolute maxTempC vs the 96C ok->overheated edge.
+   offroad/idle population. The thermal verdict is ambient-INDEPENDENT: the device's own
+   thermalStatus bands + fan-100% saturation + absolute maxTempC vs that device's ok->overheated
+   edge. The edge is per hardware (initData.deviceType -> vtb_constants.DEVICE_HW): 96C on the 3X,
+   100C on the comma 4. The 3X has no ambient sensor (intakeTempC reads 0.0); the comma 4 does, so
+   its intake p95 is reported. Routes are grouped per device type; worst-case stats are never
+   pooled across device types.
+ - Route dates come from the first GPS fix (gpsLocationExternal / gpsLocation unixTimestampMillis),
+   else initData.wallTimeNanos (the device clock -- possibly unset), else the rlog mtime; the source
+   is shown, because a device that booted without time sync logs a wrong clock.
  - comm/thermal/space events come from `onroadEvents` ONLY (onroadEventsSP is a separate MADS
    enum). onroadEvents republishes all active events every frame, so we count rising edges +
    seconds-active, not raw per-frame occurrences.
  - maxTempC is 5s-filtered (lags load, ramps from 0 at drive start); use percentiles, not min.
- - Self-contained: reuses only LOCAL_LOG_ROOTS + the LogReader read pattern; the shared
-   signals.npz cache and logio resolvers are never touched.
+ - Self-contained: reuses only the device-profile log roots + the LogReader read pattern; the
+   shared signals.npz cache and logio resolvers are never touched.
 
 Usage:
   device_health.py <route|seg|rlog ...>     # specific routes
-  device_health.py --all                    # every locally-preserved route
+  device_health.py --all                    # every locally-preserved route (every device-profile root)
+  device_health.py --all --device <name>    # one device profile's root
   device_health.py --all --note out.md      # also write the dated markdown note
 """
 import argparse
@@ -44,21 +51,21 @@ except ModuleNotFoundError:
 
 import numpy as np
 
-from openpilot.tools.sunnypilot.vtb.vtb_constants import LOCAL_LOG_ROOTS
+from openpilot.tools.sunnypilot.vtb import device_profile
+from openpilot.tools.sunnypilot.vtb.vtb_constants import DEFAULT_DEVICE_TYPE, device_hw
 
 # Log file preference per segment: rlog (full, carries modelV2) first, else qlog (24x smaller, no
 # modelV2 — pulled over LTE for a device-health-only refresh; model-loop timing then reads as '-').
 _LOG_NAMES = ("rlog.zst", "rlog.bz2", "rlog", "qlog.zst", "qlog.bz2", "qlog")
 
 # Cache schema + the exact extracted metric set. Bump SCHEMA (or the signature changes) to invalidate.
-CACHE_SCHEMA = 1
+CACHE_SCHEMA = 2   # 2 = + per-segment ident (deviceType, wall clock, first GPS fix) and intakeTempC
 _NPZ = "device_health.npz"
 _META = "device_health.meta.json"
 
 # thermalStatus enum (log.capnp): ok@0 warmDEPRECATED@1 overheated@2 critical@3
 THERMAL_NAMES = {0: "ok", 1: "warm", 2: "overheated", 3: "critical"}
 OVERHEATED_RAW = 2
-OK_OVERHEAT_EDGE_C = 96.0     # non-mici (3X/sdm845) ThermalBand ok upper edge, hardwared.py:50-54
 MODEL_BUDGET_MS = 50.0        # modelV2 @ 20Hz -> 50ms period; steady-state p95 should sit well under
 FAN_SATURATED = 100          # fanSpeedPercentDesired at 100% = cooling maxed
 CRASH_STREAK = 3             # consecutive managerState samples (2Hz) 'shouldBeRunning and not running' = ~1.5s
@@ -73,10 +80,13 @@ _DS_COLS = {
   "cpuTempMax": np.float32, "gpuTempMax": np.float32, "memoryTempC": np.float32, "dspTempC": np.float32,
   "cpuUsageMean": np.float32, "cpuUsageMax": np.float32, "gpuUsage": np.float32, "memUsage": np.float32,
   "freeSpace": np.float32, "fanSpeed": np.float32, "thermalRaw": np.int8,
-  "powerDrawW": np.float32, "somPowerDrawW": np.float32,
+  "powerDrawW": np.float32, "somPowerDrawW": np.float32, "intakeTempC": np.float32,
 }
+GPS_SERVICES = ("gpsLocationExternal", "gpsLocation")
+_GPS_SANE_MS = 1_577_836_800_000   # 2020-01-01: an earlier GPS timestamp is a not-yet-valid fix
 # metric-set signature -> any change to what/how we extract invalidates stale caches
-_METRIC_SIG = "ds:" + ",".join(_DS_COLS) + "|model:execMs|ev:" + ",".join(HEALTH_EVENTS) + f"|crash>={CRASH_STREAK}"
+_METRIC_SIG = ("ds:" + ",".join(_DS_COLS) + "|model:execMs|ev:" + ",".join(HEALTH_EVENTS) + f"|crash>={CRASH_STREAK}" +
+               "|ident:deviceType,wallTimeNanos,gps")
 
 
 def _fmax(seq):
@@ -90,7 +100,8 @@ def _fmean(seq):
 
 # --------------------------------------------------------------------------- per-segment decode
 def _decode_segment(rlog):
-  """ONE which()-dispatch LogReader pass over a segment -> (arrays dict, events dict, manager dict)."""
+  """ONE which()-dispatch LogReader pass over a segment -> (arrays, events, manager, ident) where ident =
+  {"device_type", "wall_time_ns", "gps_ms"} (each None when the segment did not log it)."""
   from openpilot.tools.lib.logreader import LogReader
 
   cols = {k: [] for k in _DS_COLS}  # each value is an independent per-message accumulator list
@@ -103,9 +114,17 @@ def _decode_segment(rlog):
   mgr_maxstreak = {}   # proc name -> max streak seen
   mgr_exit_pos = set()  # procs that exited with exitCode > 0 (crash)
   mgr_exit_neg = set()  # procs that exited with exitCode < 0 (signal / clean shutdown)
+  ident = {"device_type": None, "wall_time_ns": None, "gps_ms": None}
 
   for msg in LogReader([rlog], sort_by_time=True):
     w = msg.which()
+    if w == "initData" and ident["device_type"] is None:
+      ident["device_type"] = str(msg.initData.deviceType)
+      ident["wall_time_ns"] = int(msg.initData.wallTimeNanos) or None
+    elif w in GPS_SERVICES and ident["gps_ms"] is None:
+      g = getattr(msg, w)
+      if g.hasFix and int(g.unixTimestampMillis) > _GPS_SANE_MS:
+        ident["gps_ms"] = int(g.unixTimestampMillis)
     if w == "deviceState":
       ds = msg.deviceState
       t = msg.logMonoTime * 1e-9
@@ -125,6 +144,7 @@ def _decode_segment(rlog):
       cols["thermalRaw"].append(int(ds.thermalStatus.raw))
       cols["powerDrawW"].append(float(ds.powerDrawW))
       cols["somPowerDrawW"].append(float(ds.somPowerDrawW))
+      cols["intakeTempC"].append(float(ds.intakeTempC))
     elif w == "modelV2":
       model_t.append(msg.logMonoTime * 1e-9)
       model_ms.append(float(msg.modelV2.modelExecutionTime) * 1e3)
@@ -156,7 +176,7 @@ def _decode_segment(rlog):
             if ev_edges[n] or ev_secs[n]}
   manager = {"crashed": sorted(nm for nm, s in mgr_maxstreak.items() if s >= CRASH_STREAK),
              "exit_pos": sorted(mgr_exit_pos), "exit_neg": sorted(mgr_exit_neg)}
-  return arrays, events, manager
+  return arrays, events, manager, ident
 
 
 # --------------------------------------------------------------------------- per-segment cache
@@ -177,8 +197,14 @@ def _seg_log(seg_dir):
   return None
 
 
-def _all_routes(roots=LOCAL_LOG_ROOTS):
-  """{route: [best-log path per segment, seg-sorted]} across roots (rlog preferred, else qlog)."""
+def _profile_roots(device=None):
+  return tuple(device_profile.log_roots(device).values())
+
+
+def _all_routes(roots=None, device=None):
+  """{route: [best-log path per segment, seg-sorted]} across roots (rlog preferred, else qlog).
+  roots None = the device-profile roots (`device` narrows to one profile)."""
+  roots = roots if roots is not None else _profile_roots(device)
   out = {}
   for root in roots:
     for seg_dir in glob.glob(os.path.join(os.path.expanduser(root), "*--*--*")):
@@ -190,8 +216,9 @@ def _all_routes(roots=LOCAL_LOG_ROOTS):
   return dict(sorted(out.items()))
 
 
-def _resolve(arg, roots=LOCAL_LOG_ROOTS):
+def _resolve(arg, roots=None, device=None):
   """arg -> best-log paths: a log file, a seg/route/root dir, or a bare route name (rlog|qlog)."""
+  roots = roots if roots is not None else _profile_roots(device)
   a = os.path.expanduser(arg)
   if os.path.isfile(a):
     return [a]
@@ -227,15 +254,15 @@ def _load_seg_cache(rlog):
       arrays = {k: z[k] for k in z.files}
   except Exception:
     return None
-  return arrays, meta.get("events", {}), meta.get("manager", {})
+  return arrays, meta.get("events", {}), meta.get("manager", {}), meta.get("ident", {})
 
 
-def _write_seg_cache(rlog, arrays, events, manager):
+def _write_seg_cache(rlog, arrays, events, manager, ident):
   sd = os.path.dirname(rlog)
   npzp, mp = os.path.join(sd, _NPZ), os.path.join(sd, _META)
   st = os.stat(rlog)
   meta = {"schema": CACHE_SCHEMA, "sig": _METRIC_SIG, "rlog_size": st.st_size,
-          "rlog_mtime": st.st_mtime, "events": events, "manager": manager}
+          "rlog_mtime": st.st_mtime, "events": events, "manager": manager, "ident": ident}
   tmp = npzp + ".tmp"
   with open(tmp, "wb") as f:
     np.savez_compressed(f, **arrays)
@@ -251,22 +278,43 @@ def _worker(rlog):
   try:
     cached = _load_seg_cache(rlog)
     if cached is None:
-      arrays, events, manager = _decode_segment(rlog)
+      arrays, events, manager, ident = _decode_segment(rlog)
       try:
-        _write_seg_cache(rlog, arrays, events, manager)
+        _write_seg_cache(rlog, arrays, events, manager, ident)
       except OSError:
         pass  # a read-only / full log store must not fail the analysis
     else:
-      arrays, events, manager = cached
-    return (_route_name(rlog), _seg_idx(rlog), rlog, arrays, events, manager, None)
+      arrays, events, manager, ident = cached
+    return (_route_name(rlog), _seg_idx(rlog), rlog, arrays, events, manager, ident, None)
   except Exception as e:  # a corrupt segment is reported, never fatal (mirrors transcribe's guard)
-    return (_route_name(rlog), _seg_idx(rlog), rlog, None, None, None, f"{type(e).__name__}: {e}")
+    return (_route_name(rlog), _seg_idx(rlog), rlog, None, None, None, None, f"{type(e).__name__}: {e}")
 
 
 # --------------------------------------------------------------------------- aggregation
 def _pct(a, q):
   a = a[np.isfinite(a)]
   return float(np.percentile(a, q)) if len(a) else float("nan")
+
+
+def _route_date(ok):
+  """(date string, source) for a route: first GPS fix > device wall clock (initData) > rlog mtime."""
+  gps = [s["ident"].get("gps_ms") for s in ok if s.get("ident") and s["ident"].get("gps_ms")]
+  if gps:
+    return datetime.fromtimestamp(min(gps) / 1e3, tz=UTC).astimezone().strftime("%Y-%m-%d %H:%M"), "gps"
+  wall = [s["ident"].get("wall_time_ns") for s in ok if s.get("ident") and s["ident"].get("wall_time_ns")]
+  if wall:
+    return datetime.fromtimestamp(min(wall) / 1e9, tz=UTC).astimezone().strftime("%Y-%m-%d %H:%M"), "clock"
+  try:
+    mt = min(os.path.getmtime(s["rlog"]) for s in ok)
+    return datetime.fromtimestamp(mt, tz=UTC).astimezone().strftime("%Y-%m-%d %H:%M"), "mtime"
+  except OSError:
+    return "?", "none"
+
+
+def _route_device_type(ok):
+  """Most common logged initData.deviceType across the route's segments (DEFAULT_DEVICE_TYPE if none)."""
+  types = [s["ident"]["device_type"] for s in ok if s.get("ident") and s["ident"].get("device_type")]
+  return max(set(types), key=types.count) if types else DEFAULT_DEVICE_TYPE
 
 
 def _route_summary(name, segs):
@@ -290,6 +338,7 @@ def _route_summary(name, segs):
   mem, gpu = cat("memUsage"), cat("gpuUsage")
   model_ms = cat("model_ms")
   power = cat("powerDrawW")
+  intake = cat("intakeTempC")
 
   # sample period for time-in-state (deviceState ~2Hz); robust to gaps via median dt
   dt = float(np.median(np.diff(t))) if len(t) > 1 else 0.5
@@ -310,15 +359,13 @@ def _route_summary(name, segs):
     crashed.update(m.get("crashed", []))
     exit_pos.update(m.get("exit_pos", []))
 
-  # route date from the earliest segment's rlog mtime (on-device drive time)
-  try:
-    mt = min(os.path.getmtime(s["rlog"]) for s in ok)
-    date = datetime.fromtimestamp(mt, tz=UTC).astimezone().strftime("%Y-%m-%d %H:%M")
-  except OSError:
-    date = "?"
+  date, date_src = _route_date(ok)
+  device_type = _route_device_type(ok)
+  hw = device_hw(device_type)
 
   return {
-    "route": name, "date": date, "n_seg": len(segs), "n_samp": int(len(maxT)),
+    "route": name, "date": date, "date_src": date_src, "n_seg": len(segs), "n_samp": int(len(maxT)),
+    "device_type": device_type, "device": device_profile.device_for_path(ok[0]["rlog"]),
     "onroad_frac": float(np.mean(started)) if len(started) else float("nan"),
     "dur_min": round(float(t[-1] - t[0]) / 60.0, 1) if len(t) > 1 else 0.0,
     "maxT_p50": _pct(maxT, 50), "maxT_p95": _pct(maxT, 95), "maxT_max": _pct(maxT, 100),
@@ -328,6 +375,7 @@ def _route_summary(name, segs):
     "mem_p95": _pct(mem, 95), "mem_max": _pct(mem, 100), "gpu_p95": _pct(gpu, 95),
     "model_p95_ms": _pct(model_ms, 95), "model_peak_ms": _pct(model_ms, 100),
     "power_p95_w": _pct(power, 95),
+    "intake_p95": _pct(intake, 95) if hw["has_ambient"] else float("nan"),
     "events": events, "crashed": sorted(crashed), "exit_pos": sorted(exit_pos),
     "errors": [s["err"] for s in errors],
   }
@@ -346,9 +394,9 @@ def analyze(routes, nproc=None):
     raw = [_worker(p) for p in paths]
 
   by_route = {}
-  for name, seg, rlog, arrays, events, manager, err in raw:
+  for name, seg, rlog, arrays, events, manager, ident, err in raw:
     by_route.setdefault(name, []).append(
-      {"seg": seg, "rlog": rlog, "arrays": arrays, "events": events, "manager": manager, "err": err})
+      {"seg": seg, "rlog": rlog, "arrays": arrays, "events": events, "manager": manager, "ident": ident, "err": err})
   summaries = [_route_summary(n, s) for n, s in sorted(by_route.items())]
 
   # global onroad cold reference (illustrative fixed baseline, ambient-independent verdict elsewhere)
@@ -364,39 +412,66 @@ def _fmt(v, u="", nd=1):
   return f"{v:.{nd}f}{u}" if isinstance(v, (int, float)) and np.isfinite(v) else "-"
 
 
+def _date_cell(s):
+  """The route date, marked when it is not from GPS (the device clock may have been unset)."""
+  src = s.get("date_src", "")
+  return s.get("date", "?") + ("" if src in ("gps", "") else f" ({src}?)")
+
+
+def _worst(rows, key):
+  return max((r[key] for r in rows if np.isfinite(r[key])), default=float("nan"))
+
+
+def _device_block(device_type, rows):
+  """Worst-case stats for ONE device type, judged against that hardware's thermal bands."""
+  hw = device_hw(device_type)
+  dates = sorted(r["date"] for r in rows if r.get("date") and r["date"] != "?")
+  p50s = [r["maxT_p50"] for r in rows if np.isfinite(r["maxT_p50"])]
+  return {
+    "device_type": device_type, "label": hw["label"], "ok_max_c": hw["ok_max_c"], "has_ambient": hw["has_ambient"],
+    "n_live": len(rows), "date_range": (dates[0], dates[-1]) if dates else ("?", "?"),
+    "cold_ref": min(p50s) if p50s else float("nan"),
+    "worst_p95": _worst(rows, "maxT_p95"), "worst_peak": _worst(rows, "maxT_max"),
+    "worst_model_p95": _worst(rows, "model_p95_ms"), "worst_mem_max": _worst(rows, "mem_max"),
+    "worst_intake_p95": _worst(rows, "intake_p95") if hw["has_ambient"] else float("nan"),
+    "hot_route": max(rows, key=lambda r: r["maxT_max"] if np.isfinite(r["maxT_max"]) else -1e9, default=None),
+    "any_overheat": any(r["secs_overheated"] > 0 for r in rows),
+    "any_crash": any(r["crashed"] or r["exit_pos"] for r in rows),
+  }
+
+
 def build_report(summaries, cold):
   live = [s for s in summaries if not s.get("empty")]
   anomalies = []
   for s in live:
+    d = _date_cell(s)
     if s["secs_overheated"] > 0:
-      anomalies.append(f"{s['route']} ({s['date']}): OVERHEATED {s['secs_overheated']}s, " +
+      anomalies.append(f"{s['route']} ({d}): OVERHEATED {s['secs_overheated']}s, " +
                        f"{s['therm_transitions']} transition(s), peak {_fmt(s['maxT_max'],'C')}")
     if s["secs_fan_sat"] > 0:
-      anomalies.append(f"{s['route']} ({s['date']}): fan at 100% for {s['secs_fan_sat']}s")
+      anomalies.append(f"{s['route']} ({d}): fan at 100% for {s['secs_fan_sat']}s")
     if s["crashed"] or s["exit_pos"]:
       procs = ", ".join(sorted(set(s["crashed"]) | set(s["exit_pos"])))
-      anomalies.append(f"{s['route']} ({s['date']}): process death — {procs}")
+      anomalies.append(f"{s['route']} ({d}): process death — {procs}")
     if s["model_p95_ms"] > MODEL_BUDGET_MS:
-      anomalies.append(f"{s['route']} ({s['date']}): model loop p95 {_fmt(s['model_p95_ms'],'ms')} > {MODEL_BUDGET_MS:.0f}ms budget")
-    for n, d in s["events"].items():
-      if n in ("commIssue", "outOfSpace", "lowMemory", "processNotRunning") and (d["edges"] or d["secs"]):
+      anomalies.append(f"{s['route']} ({d}): model loop p95 {_fmt(s['model_p95_ms'],'ms')} > {MODEL_BUDGET_MS:.0f}ms budget")
+    for n, e in s["events"].items():
+      if n in ("commIssue", "outOfSpace", "lowMemory", "processNotRunning") and (e["edges"] or e["secs"]):
         tag = " [not device-attributable]" if n == "commIssue" else ""
-        anomalies.append(f"{s['route']} ({s['date']}): {n} x{d['edges']} ({_fmt(d['secs'],'s')}){tag}")
+        anomalies.append(f"{s['route']} ({d}): {n} x{e['edges']} ({_fmt(e['secs'],'s')}){tag}")
 
-  worst_p95 = max((s["maxT_p95"] for s in live if np.isfinite(s["maxT_p95"])), default=float("nan"))
-  worst_peak = max((s["maxT_max"] for s in live if np.isfinite(s["maxT_max"])), default=float("nan"))
-  worst_model = max((s["model_p95_ms"] for s in live if np.isfinite(s["model_p95_ms"])), default=float("nan"))
-  worst_mem = max((s["mem_max"] for s in live if np.isfinite(s["mem_max"])), default=float("nan"))
+  # never pool worst-case thermals across device types: each hardware has its own bands
+  groups: dict[str, list] = {}
+  for s in live:
+    groups.setdefault(s.get("device_type") or DEFAULT_DEVICE_TYPE, []).append(s)
+  by_device = {dt: _device_block(dt, rows) for dt, rows in sorted(groups.items())}
   dates = sorted(s["date"] for s in live if s.get("date") and s["date"] != "?")
-  hot = max(live, key=lambda s: s["maxT_max"] if np.isfinite(s["maxT_max"]) else -1e9, default=None)
   return {
     "n_routes": len(summaries), "n_live": len(live),
     "date_range": (dates[0], dates[-1]) if dates else ("?", "?"),
-    "cold_ref": cold, "worst_p95": worst_p95, "worst_peak": worst_peak,
-    "worst_model_p95": worst_model, "worst_mem_max": worst_mem,
-    "hot_route": hot,
-    "any_overheat": any(s["secs_overheated"] > 0 for s in live),
-    "any_crash": any(s["crashed"] or s["exit_pos"] for s in live),
+    "cold_ref": cold, "by_device": by_device,
+    "any_overheat": any(b["any_overheat"] for b in by_device.values()),
+    "any_crash": any(b["any_crash"] for b in by_device.values()),
     "anomalies": anomalies, "summaries": summaries,
   }
 
@@ -404,16 +479,20 @@ def build_report(summaries, cold):
 def print_terminal(rep):
   dr = rep["date_range"]
   print(f"\n=== Device health: {rep['n_live']}/{rep['n_routes']} routes  ({dr[0]} -> {dr[1]}, onroad-only) ===")
-  print("Thermal (device 96C ok->overheated edge; maxTempC 5s-filtered):")
-  print(f"  worst-route maxTempC p95 = {_fmt(rep['worst_p95'],'C')}   worst peak = {_fmt(rep['worst_peak'],'C')}" +
-        f"   (global cold ref ~{_fmt(rep['cold_ref'],'C')})")
-  h = rep.get("hot_route")
-  if h:
-    print(f"  high-water mark: {h['route']} ({h['date']}) peak {_fmt(h['maxT_max'],'C')} at cpu p95 " +
-          f"{_fmt(h['cpu_mean_p95'],'%')}, {_fmt(h['dur_min'])}min")
-  print(f"  any overheated (thermalStatus>=overheated): {'YES' if rep['any_overheat'] else 'no'}")
-  print(f"Software: worst model-loop p95 = {_fmt(rep['worst_model_p95'],'ms')} (budget 50ms)" +
-        f"   worst mem peak = {_fmt(rep['worst_mem_max'],'%')}   process deaths: {'YES' if rep['any_crash'] else 'no'}")
+  for b in rep["by_device"].values():
+    print(f"[{b['label']} / {b['device_type']}: {b['n_live']} route(s), {b['date_range'][0]} -> {b['date_range'][1]}]")
+    print(f"Thermal (device {b['ok_max_c']:.0f}C ok->overheated edge; maxTempC 5s-filtered):")
+    print(f"  worst-route maxTempC p95 = {_fmt(b['worst_p95'],'C')}   worst peak = {_fmt(b['worst_peak'],'C')}" +
+          f"   (cold ref ~{_fmt(b['cold_ref'],'C')})")
+    if b["has_ambient"]:
+      print(f"  worst-route intake (ambient) p95 = {_fmt(b['worst_intake_p95'],'C')}")
+    h = b.get("hot_route")
+    if h:
+      print(f"  high-water mark: {h['route']} ({_date_cell(h)}) peak {_fmt(h['maxT_max'],'C')} at cpu p95 " +
+            f"{_fmt(h['cpu_mean_p95'],'%')}, {_fmt(h['dur_min'])}min")
+    print(f"  any overheated (thermalStatus>=overheated): {'YES' if b['any_overheat'] else 'no'}")
+    print(f"Software: worst model-loop p95 = {_fmt(b['worst_model_p95'],'ms')} (budget 50ms)" +
+          f"   worst mem peak = {_fmt(b['worst_mem_max'],'%')}   process deaths: {'YES' if b['any_crash'] else 'no'}")
   verdict = "THERMALLY HEALTHY, no throttling, no process deaths" if not (rep["any_overheat"] or rep["any_crash"]) \
     else "ATTENTION NEEDED (see anomalies)"
   print(f"Verdict: {verdict}")
@@ -429,32 +508,41 @@ def print_terminal(rep):
 def build_note(rep):
   dr = rep["date_range"]
   today = datetime.now().astimezone().strftime("%Y-%m-%d")
+  labels = ", ".join(b["label"] for b in rep["by_device"].values()) or "comma device"
   L = []
   L.append(f"# VTB device-health readout — {today}\n")
-  L.append("_Onroad thermals + software performance across locally-preserved comma 3X drives._\n")
+  L.append(f"_Onroad thermals + software performance across locally-preserved drives ({labels})._\n")
   L.append("## Verdict\n")
   verdict = "**Thermally healthy** — no throttling, no process deaths." if not (rep["any_overheat"] or rep["any_crash"]) \
     else "**Attention needed** — see anomalies below."
   L.append(verdict + "\n")
   L.append(f"- Coverage: **{rep['n_live']}/{rep['n_routes']} routes**, drive dates **{dr[0]} → {dr[1]}** " +
            "(this is *locally-preserved* history; device log rotation may have dropped drives never pulled).")
-  L.append(f"- Worst-route onroad `maxTempC` p95 = **{_fmt(rep['worst_p95'],'C')}**, worst peak = " +
-           f"**{_fmt(rep['worst_peak'],'C')}** vs the device's 96 °C ok→overheated edge.")
-  L.append(f"- Worst model-loop p95 = **{_fmt(rep['worst_model_p95'],'ms')}** (20 Hz ⇒ 50 ms budget); " +
-           f"worst memory peak = **{_fmt(rep['worst_mem_max'],'%')}**.")
-  h = rep.get("hot_route")
-  if h:
-    soak = (h["dur_min"] < 5.0 and np.isfinite(h["cpu_mean_p95"]) and h["cpu_mean_p95"] < 60.0)
-    why = (" — a hot-soak start (short drive at modest CPU: the device was already warm from " +
-           "summer + sentry, not a compute-driven peak)") if soak else ""
-    L.append(f"- Thermal high-water mark: **{h['route']}** ({h['date']}) — peak **{_fmt(h['maxT_max'],'C')}** at " +
-             f"{_fmt(h['cpu_mean_p95'],'%')} CPU p95 over a {_fmt(h['dur_min'])}-min drive{why}.\n")
+  for b in rep["by_device"].values():
+    L.append(f"- **{b['label']}** ({b['n_live']} routes): worst-route onroad `maxTempC` p95 = " +
+             f"**{_fmt(b['worst_p95'],'C')}**, worst peak = **{_fmt(b['worst_peak'],'C')}** vs its " +
+             f"{b['ok_max_c']:.0f} °C ok→overheated edge" +
+             (f"; worst intake (ambient) p95 = **{_fmt(b['worst_intake_p95'],'C')}**" if b["has_ambient"] else "") +
+             f". Worst model-loop p95 = **{_fmt(b['worst_model_p95'],'ms')}** (20 Hz ⇒ 50 ms budget); " +
+             f"worst memory peak = **{_fmt(b['worst_mem_max'],'%')}**.")
+    h = b.get("hot_route")
+    if h:
+      soak = (h["dur_min"] < 5.0 and np.isfinite(h["cpu_mean_p95"]) and h["cpu_mean_p95"] < 60.0)
+      why = (" — a hot-soak start (short drive at modest CPU: the device was already warm, " +
+             "not a compute-driven peak)") if soak else ""
+      L.append(f"  - Thermal high-water mark: **{h['route']}** ({_date_cell(h)}) — peak **{_fmt(h['maxT_max'],'C')}** at " +
+               f"{_fmt(h['cpu_mean_p95'],'%')} CPU p95 over a {_fmt(h['dur_min'])}-min drive{why}.")
+  L.append("")
   L.append("## Method & caveats\n")
-  L.append("- **Onroad-only data.** `loggerd` records only while `deviceState.started` — this device logs " +
-           "no offroad/idle samples, and the 3X has no ambient sensor (`intakeTempC`≡0). So the thermal " +
-           "verdict is ambient-independent: the device's own `thermalStatus` bands + `fanSpeedPercentDesired`" +
-           "=100 % saturation + absolute `maxTempC` percentiles vs the 96 °C edge. `maxTempC` is 5 s-filtered " +
-           "(ramps from 0 at drive start), so we use percentiles, not min.")
+  L.append("- **Onroad-only data.** `loggerd` records only while `deviceState.started`, so there are no " +
+           "offroad/idle samples. The thermal verdict is ambient-independent: the device's own `thermalStatus` " +
+           "bands + `fanSpeedPercentDesired`=100 % saturation + absolute `maxTempC` percentiles vs that " +
+           "hardware's edge (96 °C on the 3X, 100 °C on the comma 4; `initData.deviceType` decides). The 3X has " +
+           "no ambient sensor (`intakeTempC`≡0); the comma 4 does, so its intake p95 is reported. `maxTempC` is " +
+           "5 s-filtered (ramps from 0 at drive start), so we use percentiles, not min. Worst-case stats are " +
+           "never pooled across device types.")
+  L.append("- **Dates** come from the first GPS fix when one exists; a date marked `(clock?)` is the device's own " +
+           "clock (wrong if it booted without time sync) and `(mtime?)` is the file time.")
   L.append("- **Per-route-first aggregation** (deviceState is 2 Hz; pooling would bias toward long drives). " +
            "Across-route stats are the worst per-route value.")
   L.append("- **Model-loop timing:** the verdict uses `modelExecutionTime` **p95** (steady-state). The per-route " +
@@ -470,18 +558,18 @@ def build_note(rep):
   else:
     L.append("- None. No overheated windows, no fan saturation, no process deaths, no comm/space events.")
   L.append("\n## Per-route detail\n")
-  L.append("| Route | Date | Segs | Dur (min) | maxT p50/p95/peak (°C) | overheat s | fan100 s | " +
+  L.append("| Route | Device | Date | Segs | Dur (min) | maxT p50/p95/peak (°C) | overheat s | fan100 s | " +
            "CPU mean p95 % | mem peak % | model p95/peak (ms) | events / deaths |")
-  L.append("|---|---|---|---|---|---|---|---|---|---|---|")
+  L.append("|---|---|---|---|---|---|---|---|---|---|---|---|")
   for s in rep["summaries"]:
     if s.get("empty"):
-      L.append(f"| {s['route']} | - | {s['n_seg']} | - | DECODE FAILED | | | | | | {'; '.join(s.get('errors', []))[:60]} |")
+      L.append(f"| {s['route']} | - | - | {s['n_seg']} | - | DECODE FAILED | | | | | | {'; '.join(s.get('errors', []))[:60]} |")
       continue
     evs = "; ".join(f"{n}×{d['edges']}" for n, d in s["events"].items()) or "-"
     deaths = ", ".join(sorted(set(s["crashed"]) | set(s["exit_pos"]))) or ""
     notes = " / ".join(x for x in (evs if evs != "-" else "", deaths) if x) or "-"
-    L.append(f"| {s['route']} | {s.get('date','?')} | {s['n_seg']} | {_fmt(s['dur_min'])} | " +
-             f"{_fmt(s['maxT_p50'])}/{_fmt(s['maxT_p95'])}/{_fmt(s['maxT_max'])} | " +
+    L.append(f"| {s['route']} | {device_hw(s.get('device_type'))['label']} | {_date_cell(s)} | {s['n_seg']} | " +
+             f"{_fmt(s['dur_min'])} | {_fmt(s['maxT_p50'])}/{_fmt(s['maxT_p95'])}/{_fmt(s['maxT_max'])} | " +
              f"{_fmt(s['secs_overheated'])} | {_fmt(s['secs_fan_sat'])} | {_fmt(s['cpu_mean_p95'])} | " +
              f"{_fmt(s['mem_max'])} | {_fmt(s['model_p95_ms'])}/{_fmt(s['model_peak_ms'])} | {notes} |")
   L.append("")
@@ -493,17 +581,18 @@ def main():
   ap = argparse.ArgumentParser(description="Onroad device-health readout from pulled comma rlogs.")
   ap.add_argument("routes", nargs="*", help="route names / seg dirs / rlog paths")
   ap.add_argument("--all", action="store_true", help="every locally-preserved route")
+  ap.add_argument("--device", default=None, help="device profile whose log root to use (default: every profile root)")
   ap.add_argument("--note", metavar="PATH", help="also write the dated markdown note to PATH")
   ap.add_argument("-j", "--jobs", type=int, default=0, help="parallel workers (0=auto)")
   ap.add_argument("--json", metavar="PATH", help="dump the raw report JSON to PATH")
   args = ap.parse_args()
 
   if args.all:
-    routes = _all_routes()
+    routes = _all_routes(device=args.device)
   elif args.routes:
     routes = {}
     for r in args.routes:
-      for p in _resolve(r):
+      for p in _resolve(r, device=args.device):
         routes.setdefault(_route_name(p), []).append(p)
     for n in routes:
       routes[n].sort(key=_seg_idx)
