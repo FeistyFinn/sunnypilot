@@ -137,12 +137,20 @@ jobs:
     # safety mutation run (mutation.py), and the VTB Tesla/ignition safety code must pass both: they are
     # what catch a dead branch left behind by a re-expressed hunk, or a VTB check no test can tell apart
     # from its mutant. opendbc's own CI only fires on its master/PRs, so pushing vtb-rebased runs
-    # nothing -- this job is the only CI copy. Same cost model as unit_tests (skipped on private pushes).
+    # nothing -- this job carries opendbc's gates for it: coverage, mutation and the static half of its
+    # lefthook 'test' (ruff, ty, codespell, cpplint; misra runs in tesla_safety's pytest and in panda_build).
+    # Same cost model as unit_tests (skipped on private pushes).
     if: github.event_name != 'push' || github.repository == 'FeistyFinn/sunnypilot'
     steps:
       - uses: actions/checkout@v6
         with:
           submodules: true
+      - name: opendbc static gates (ruff, ty, codespell, cpplint -- its lefthook 'test' minus misra/unittest)
+        timeout-minutes: 10
+        working-directory: opendbc_repo
+        run: |
+          source setup.sh
+          lefthook run test --no-auto-install --command ruff --command ty --command codespell --command cpplint
       - name: 100% line + branch coverage (upstream test.sh)
         timeout-minutes: 30
         working-directory: opendbc_repo
@@ -157,12 +165,12 @@ jobs:
   panda_build:
     name: panda firmware build
     runs-on: ubuntu-24.04
-    # Builds the forked panda firmware (the wake-on-can consumer in board/main.c +
-    # board/drivers/drivers.h). The superproject scons build never compiles panda FW,
-    # so this is the ONLY CI coverage of the panda VTB delta. Follows the unit_tests cost
-    # model: skipped on pushes to the PRIVATE dev repo (billed free-tier minutes), run on
-    # pull_request / workflow_dispatch and on every push to the PUBLIC repo. Proven green
-    # on a 2026-07-05 workflow_dispatch (~38s: uv toolchain + scons), so it is BLOCKING.
+    # Builds the forked panda firmware in panda's own toolchain environment against opendbc_repo and runs
+    # panda's MISRA scan -- the only MISRA coverage of opendbc/safety/ignition.h, where the VTB DI_gear
+    # ignition and wake_on_can live (the panda delta itself is board/main.c: the wake-on-can consumer and
+    # the heartbeat grace). The superproject build (unit_tests) also links main.elf but runs no MISRA.
+    # Same cost model as unit_tests: skipped on pushes to the PRIVATE dev repo (billed free-tier minutes),
+    # run on pull_request / workflow_dispatch and on every push to the PUBLIC repo.
     if: github.event_name != 'push' || github.repository == 'FeistyFinn/sunnypilot'
     steps:
       - uses: actions/checkout@v6
