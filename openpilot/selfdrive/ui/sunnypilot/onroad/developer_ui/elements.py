@@ -10,15 +10,17 @@ from dataclasses import dataclass
 from openpilot.common.constants import CV
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.selfdrive.ui.sunnypilot.onroad.developer_ui.vtb_fit import (
-  VTB_FIT_SAMPLES, vtb_sample_qualifies, vtb_fit_status,
+  VTB_FIT_SAMPLES, VtbFitAccumulator, vtb_fit_status, vtb_mode,
 )
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 
-# VTB inertia-comp readout colors (match the existing element palette).
-_VTB_GREEN = rl.Color(0, 255, 0, 255)
-_VTB_ORANGE = rl.Color(255, 188, 0, 255)
-_VTB_GREY = rl.Color(145, 155, 149, 255)
-_VTB_FIT_COLORS = {"sign_error": rl.RED, "saturated": rl.RED, "ready": _VTB_GREEN, "gathering": _VTB_ORANGE}
+# VTB inertia-comp readout colors (match the existing element palette). Public: the comma 4 HUD strip
+# (sunnypilot/mici/onroad/vtb_strip.py) imports these so both devices show the same verdict colors.
+VTB_GREEN = rl.Color(0, 255, 0, 255)
+VTB_ORANGE = rl.Color(255, 188, 0, 255)
+VTB_GREY = rl.Color(145, 155, 149, 255)
+VTB_MODE_COLORS = {"LIVE": VTB_GREEN, "SHADOW": VTB_GREY, "-": rl.WHITE}
+VTB_FIT_COLORS = {"sign_error": rl.RED, "saturated": rl.RED, "ready": VTB_GREEN, "gathering": VTB_ORANGE}
 
 
 @dataclass
@@ -363,12 +365,8 @@ class VtbModeElement:
     self.unit = ""
 
   def update(self, sm, is_metric: bool) -> UiElement:
-    coop = sm['carStateSP'].coopSteering
-    if coop.inertiaCompActive:
-      return UiElement("LIVE", "VTB", self.unit, _VTB_GREEN)
-    if coop.shadowActive:
-      return UiElement("SHADOW", "VTB", self.unit, _VTB_GREY)
-    return UiElement("-", "VTB", self.unit, rl.WHITE)
+    mode = vtb_mode(sm['carStateSP'].coopSteering)
+    return UiElement(mode, "VTB", self.unit, VTB_MODE_COLORS[mode])
 
 
 class VtbInertiaJElement:
@@ -390,15 +388,22 @@ class VtbFitCoverageElement:
   """
   def __init__(self):
     self.unit = ""
-    self._seconds = 0.0  # cumulative qualifying time this session
+    self._fit = VtbFitAccumulator()  # the same accumulator the comma 4 HUD strip uses
+
+  @property
+  def _seconds(self) -> float:  # cumulative qualifying time this session (tests + preview_devui set it)
+    return self._fit.seconds
+
+  @_seconds.setter
+  def _seconds(self, value: float) -> None:
+    self._fit.seconds = value
 
   def reset(self) -> None:
-    self._seconds = 0.0
+    self._fit.reset()
 
   def update(self, sm, is_metric: bool) -> UiElement:
     coop = sm['carStateSP'].coopSteering
-    if vtb_sample_qualifies(coop, sm['carState']):
-      self._seconds += rl.get_frame_time()
-    n = min(int(self._seconds * 100.0), VTB_FIT_SAMPLES)
-    color = _VTB_FIT_COLORS[vtb_fit_status(coop, n)]
+    self._fit.update(coop, sm['carState'], rl.get_frame_time())
+    n = self._fit.n
+    color = VTB_FIT_COLORS[vtb_fit_status(coop, n)]
     return UiElement(f"{n}/{VTB_FIT_SAMPLES}", "FIT", self.unit, color)
