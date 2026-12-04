@@ -125,7 +125,8 @@ Key points:
 - **Continuous deadzone** (`apply_deadzone`): zero output for `|τ| ≤ 0.5 Nm`, then `τ − sign(τ)·0.5`
   above it — no step at the boundary.
 - **Holding-torque estimate — and its inversion at speed.** `holding_torque = angle_override /
-  torque_to_angle` (the §3 gain; forced to 0 below 0.1 m/s) — "what steady nudge would the current
+  torque_to_angle` (the §3 gain; forced to 0 below 0.1 m/s, so while stopped a released override is held
+  where the driver left it and unwinds once the car moves) — "what steady nudge would the current
   override correspond to?" — feeds the centering rate. Because the gain *shrinks* with speed, holding a
   **fixed** angle offset costs **more** sustained torque the faster you go: a 5° offset that is
   effectively free to hold in a parking lot (≈0.03 Nm at 1 m/s, ≈0.06 at 5) costs ≈0.50 Nm at 15 m/s
