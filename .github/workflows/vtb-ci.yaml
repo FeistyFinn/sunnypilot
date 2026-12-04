@@ -98,16 +98,16 @@ jobs:
       # Upstream's openpilot/tools/lib/tests/test_logreader.py::test_run_across_segments forks a multiprocessing pool
       # inside a test-runner worker that already has threads, and intermittently DEADLOCKS (3 of 6 runs on 2026-12-03,
       # pinned with a faulthandler stall dump). A normal run takes ~4-5 min, so give each attempt 15 min and retry
-      # ONCE, and only on a timeout -- a real test failure still fails the job on the first attempt.
+      # ONCE, and only when `timeout` itself fired (124) -- a real test failure, a crash or an OOM kill (e.g. 137 from
+      # a SIGKILL timeout did not send) still fails the job on the first attempt, and a second hang fails it with 124.
       - name: Run unit tests
         timeout-minutes: 40
         env:
           RAYLIB_BACKEND: headless
         run: |
           rc=0; timeout -k 20 900 tools/op.sh test || rc=$?
-          if [ "$rc" -ne 124 ] && [ "$rc" -ne 137 ]; then exit "$rc"; fi   # 137: timeout escalated to SIGKILL
+          if [ "$rc" -ne 124 ]; then exit "$rc"; fi
           echo "::warning::unit tests hung (known upstream test_logreader fork deadlock); retrying once"
-          pkill -f tools/test_runner.py || true
           timeout -k 20 900 tools/op.sh test
 
   tesla_safety:
