@@ -302,13 +302,9 @@ def main() -> int:
   args = ap.parse_args()
 
   # SAFETY: this decodes every segment (CPU-heavy). Never let it run on a MOVING comma -> commIssue.
-  try:
-    from openpilot.common.params import Params
-    onroad = Params().get_bool("IsOnroad")
-  except Exception:
-    onroad = False
-  if onroad:
-    raise SystemExit("transcribe_events: refusing to run on a MOVING comma (IsOnroad) -- run offline on the Mac.")
+  if logio.on_comma_and_not_offroad():
+    raise SystemExit("transcribe_events: refusing to run on a comma that is not confirmed offroad (IsOffroad != 1) -- it may " +
+                     "be MOVING. Run it offline on the Mac.")
   try:
     os.nice(10)                                    # defense in depth: never preempt anything important
   except OSError:

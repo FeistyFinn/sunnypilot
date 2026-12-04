@@ -17,7 +17,7 @@ Two analysis monitors:
 
 Two run modes:
   LIVE (default, on the comma): subscribes to the running msgq.
-       *** REFUSES to run while the car is moving (IsOnroad) *** -- a 100 Hz polling subscriber steals
+       *** REFUSES to run unless offroad (IsOffroad==1) *** -- a 100 Hz polling subscriber steals
        CPU from the control stack and can make openpilot disengage. Use --replay for analysis; --force
        only for an offroad bench. Runs at low priority (os.nice) as defense in depth.
          cd /data/openpilot && PYTHONPATH=/data:/data/openpilot \
@@ -339,14 +339,9 @@ def run_replay(args, monitors: list[Monitor], services: list[str]) -> int:
 
 def run_live(args, monitors: list[Monitor], services: list[str]) -> int:
   # SAFETY: a 100 Hz polling subscriber steals CPU from the control stack -> openpilot can disengage.
-  try:
-    from openpilot.common.params import Params
-    onroad = Params().get_bool("IsOnroad")
-  except Exception:
-    onroad = False
-  if onroad and not args.force:
-    raise SystemExit("live_watch: refusing to run on a MOVING comma (IsOnroad). " +
-                     "Use --replay <route> offline, or --force for an offroad bench.")
+  if logio.on_comma_and_not_offroad() and not args.force:
+    raise SystemExit("live_watch: refusing to run on a comma that is not confirmed offroad (IsOffroad != 1) -- it may be " +
+                     "MOVING. Use --replay <route> offline, or --force for an offroad bench.")
   try:
     os.nice(10)                                # defense in depth: lowest priority, never preempt control
   except OSError:
