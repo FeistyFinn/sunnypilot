@@ -278,3 +278,27 @@ class TestLogioMultiRoot(OpenpilotTestCase):
     assert prov["device_type"] is None
     assert prov["software"] == "unknown"
     assert logio.route_provenance([]) == {}
+
+
+class TestOnCommaOffroadGuard(OpenpilotTestCase):
+  """The CPU-heavy VTB tools (live_watch live mode, transcribe_events) must refuse on a comma that is not confirmed
+  offroad. The old guard read IsOnroad, which upstream removed (#38205): it saw an empty key and could never trip."""
+
+  def _guard(self, on_device: bool, is_offroad):
+    params = mock.MagicMock()
+    if isinstance(is_offroad, Exception):
+      params.get_bool.side_effect = is_offroad
+    else:
+      params.get_bool.side_effect = lambda key: {"IsOffroad": is_offroad}[key]   # per key: any other key raises
+    with mock.patch("os.path.isfile", side_effect=lambda p: on_device if p == "/AGNOS" else os.path.exists(p)), \
+         mock.patch("openpilot.common.params.Params", return_value=params):
+      return logio.on_comma_and_not_offroad()
+
+  def test_off_device_never_refuses(self):
+    self.assertFalse(self._guard(False, False))
+    self.assertFalse(self._guard(False, RuntimeError("no params store")))
+
+  def test_on_device_refuses_unless_offroad(self):
+    self.assertFalse(self._guard(True, True))                     # IsOffroad == 1 -> allowed
+    self.assertTrue(self._guard(True, False))                     # onroad, or IsOffroad cleared at manager start
+    self.assertTrue(self._guard(True, RuntimeError("params")))   # unreadable on the device -> fail closed

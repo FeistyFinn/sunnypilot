@@ -22,7 +22,7 @@ which the public mirror strips). Shape (keys starting "_" are ignored):
 A "retired" device keeps its log_root (its historical routes stay readable) but nothing may target it.
 
 The identity guard: PROBE_CMD is a read-only remote probe (devicetree model, DongleId, DisableUpdates,
-IsOnroad, hostname, git origin, /VERSION). Its output is checked against the profile before any pull,
+IsOffroad, hostname, git origin, /VERSION). Its output is checked against the profile before any pull,
 param write, deploy or flash, so a stale VTB_DEVICE or a reused hotspot IP can never reach the wrong
 device. A hotspot IP is an address, not an identity.
 
@@ -53,7 +53,13 @@ _PROBE_FIELDS = (
   ("model", "cat /sys/firmware/devicetree/base/model 2>/dev/null | tr -d '\\000'"),
   ("dongle", "cat /data/params/d/DongleId 2>/dev/null"),
   ("disable_updates", "cat /data/params/d/DisableUpdates 2>/dev/null"),
-  ("onroad", "cat /data/params/d/IsOnroad 2>/dev/null"),
+  # The raw bytes too: $(cat) strips a trailing newline, but Params.get_bool needs the file to be exactly "1" (0x31) --
+  # an `echo 1 >` write reads "1" above and still lets the updater run.
+  ("disable_updates_hex", "od -An -tx1 /data/params/d/DisableUpdates 2>/dev/null | tr -d ' \\n'"),
+  # IsOffroad, NOT IsOnroad: upstream removed IsOnroad (#38205), so a probe of it reads empty forever and an onroad
+  # guard built on it can never trip. hardwared writes IsOffroad; it is CLEAR_ON_MANAGER_START, so it is unset while
+  # openpilot is down or still building -- the guard treats anything but "1" as NOT offroad.
+  ("offroad", "cat /data/params/d/IsOffroad 2>/dev/null"),
   ("hostname", "hostname"),
   ("origin", "git -C /data/openpilot remote get-url origin 2>/dev/null"),
   ("agnos", "cat /VERSION 2>/dev/null"),
@@ -208,13 +214,20 @@ def identity_check(dev: dict, probe: dict[str, str], require_offroad: bool = Fal
   want_dongle, got_dongle = dev.get("dongle_id"), probe.get("dongle", "")
   if want_dongle and got_dongle != want_dongle:
     problems.append(f"DongleId is {got_dongle or '<unset>'!r}, the profile expects {want_dongle!r}: wrong device")
-  if dev.get("disable_updates") and probe.get("disable_updates", "") != "1":
-    problems.append(f"DisableUpdates is {probe.get('disable_updates') or '<unset>'!r}, expected '1' (a sunnylink restore " +
-                    "may have cleared it; the stock updater would then swap a finalized tree in at the next boot). " +
-                    "Re-set it offroad: printf 1 > /data/params/d/DisableUpdates")
-  if require_offroad and probe.get("onroad", "") == "1":
-    problems.append("device is ONROAD (IsOnroad=1): wait for offroad before any write, pull or reboot (with gear-based ignition: " +
-                    "Park AND unbuckle the seatbelt or open a door -- Park alone while belted stays onroad)")
+  if dev.get("disable_updates"):
+    if probe.get("disable_updates", "") != "1":
+      problems.append(f"DisableUpdates is {probe.get('disable_updates') or '<unset>'!r}, expected '1' (a sunnylink restore " +
+                      "may have cleared it; the stock updater would then swap a finalized tree in at the next boot). " +
+                      "Re-set it offroad: printf 1 > /data/params/d/DisableUpdates")
+    elif probe.get("disable_updates_hex", "") != "31":
+      problems.append(f"DisableUpdates file is not exactly '1' (raw bytes {probe.get('disable_updates_hex') or '<unread>'!r}, " +
+                      "expected '31'; e.g. `echo 1 >` adds a newline, which Params.get_bool reads as False). " +
+                      "Re-write it offroad: printf 1 > /data/params/d/DisableUpdates")
+  if require_offroad and probe.get("offroad", "") != "1":
+    problems.append(f"device is not confirmed OFFROAD (IsOffroad={probe.get('offroad') or '<unset>'!r}, expected '1'): wait " +
+                    "before any write, pull, panda query or reboot. IsOffroad is cleared at every manager start, so it is " +
+                    "also unset while openpilot is down or still building. With gear-based ignition offroad = Park AND " +
+                    "unbuckle the seatbelt or open a door -- Park alone while belted stays onroad")
   want_host = dev.get("hostname")
   if want_host and probe.get("hostname") and probe["hostname"] != want_host:
     warnings.append(f"hostname is {probe['hostname']!r}, the profile records {want_host!r}")
@@ -273,7 +286,7 @@ def _main(argv: list[str]) -> int:
         return 1
       dongle = "dongle ok" if dev.get("dongle_id") else "dongle not on file"
       print(f"✓ {name} ({dev.get('label', name)}): model={probe.get('model')!r} {dongle} " +
-            f"DisableUpdates={probe.get('disable_updates') or '-'} onroad={probe.get('onroad') or '-'} " +
+            f"DisableUpdates={probe.get('disable_updates') or '-'} offroad={probe.get('offroad') or '-'} " +
             f"AGNOS={probe.get('agnos') or '?'} origin={probe.get('origin') or '?'}")
     else:
       print("usage: device_profile.py {default | get <name> <field> | host <name> [key] | root <name> | " +

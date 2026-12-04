@@ -29,7 +29,8 @@ PROFILE = {
             "retired": True, "hosts": {}},
   },
 }
-GOOD_PROBE = ("model=comma mici\ndongle=0123456789abcdef\ndisable_updates=1\nonroad=0\nhostname=host-new\n" +
+GOOD_PROBE = ("model=comma mici\ndongle=0123456789abcdef\ndisable_updates=1\ndisable_updates_hex=31\noffroad=1\n" +
+              "hostname=host-new\n" +
               "origin=https://example.invalid/fork\nagnos=20.6\n")
 
 
@@ -110,13 +111,37 @@ class TestDeviceProfile(unittest.TestCase):
     self.assertTrue(any("DongleId" in p for p in problems))
 
   def test_identity_check_disable_updates_and_onroad(self):
-    probe = dp.parse_probe(GOOD_PROBE.replace("disable_updates=1", "disable_updates=").replace("onroad=0", "onroad=1"))
+    probe = dp.parse_probe(GOOD_PROBE.replace("disable_updates=1\n", "disable_updates=\n")
+                           .replace("disable_updates_hex=31", "disable_updates_hex=").replace("offroad=1", "offroad=0"))
     problems, _ = dp.identity_check(dp.device("new"), probe)
-    self.assertEqual(len(problems), 1)                                  # onroad only matters when required
+    self.assertEqual(len(problems), 1)                                  # offroad only matters when required
     assert "DisableUpdates" in problems[0]
     problems, _ = dp.identity_check(dp.device("new"), probe, require_offroad=True)
     self.assertEqual(len(problems), 2)
-    self.assertTrue(any("ONROAD" in p for p in problems))
+    self.assertTrue(any("OFFROAD" in p for p in problems))
+
+  def test_offroad_guard_fails_closed(self):
+    # IsOffroad is the only offroad signal (upstream removed IsOnroad in #38205, so a guard on IsOnroad read an empty
+    # file and could never trip). Only an explicit "1" passes: unset means manager is down/still building or the key
+    # was cleared at manager start -- not confirmed offroad.
+    for value in ("0", "", "true", " 1x"):
+      probe = dp.parse_probe(GOOD_PROBE.replace("offroad=1", f"offroad={value}"))
+      problems, _ = dp.identity_check(dp.device("new"), probe, require_offroad=True)
+      self.assertTrue(any("OFFROAD" in p for p in problems), value)
+    probe = dp.parse_probe(GOOD_PROBE.replace("offroad=1\n", ""))
+    problems, _ = dp.identity_check(dp.device("new"), probe, require_offroad=True)
+    self.assertTrue(any("OFFROAD" in p for p in problems))
+    self.assertEqual(dp.identity_check(dp.device("new"), dp.parse_probe(GOOD_PROBE), require_offroad=True)[0], [])
+
+  def test_disable_updates_with_trailing_newline_fails(self):
+    # `echo 1 > DisableUpdates` writes "1\n": $(cat) strips the newline so the text field still reads "1", but
+    # Params.get_bool compares the raw file to "1" and returns False -- the updater would run. Only the raw bytes tell.
+    probe = dp.parse_probe(GOOD_PROBE.replace("disable_updates_hex=31", "disable_updates_hex=310a"))
+    problems, _ = dp.identity_check(dp.device("new"), probe)
+    self.assertTrue(any("DisableUpdates" in p and "310a" in p for p in problems))
+    probe = dp.parse_probe(GOOD_PROBE.replace("disable_updates_hex=31\n", ""))
+    problems, _ = dp.identity_check(dp.device("new"), probe)
+    self.assertTrue(any("DisableUpdates" in p for p in problems))       # no raw bytes -> not confirmed
 
   def test_identity_check_empty_probe_and_retired(self):
     problems, _ = dp.identity_check(dp.device("new"), {})
@@ -151,8 +176,9 @@ class TestDeviceProfile(unittest.TestCase):
   def test_probe_cmd_is_read_only(self):
     for forbidden in ("git status", "git diff", "capnp", " > ", "rm ", "reboot"):
       assert forbidden not in dp.PROBE_CMD
-    for key in ("model=", "dongle=", "disable_updates=", "onroad=", "agnos="):
+    for key in ("model=", "dongle=", "disable_updates=", "disable_updates_hex=", "offroad=", "agnos="):
       assert key in dp.PROBE_CMD
+    assert "IsOffroad" in dp.PROBE_CMD and "IsOnroad" not in dp.PROBE_CMD
 
   def test_cli(self):
     self.assertEqual(self._cli("default")[1].strip(), "new")
