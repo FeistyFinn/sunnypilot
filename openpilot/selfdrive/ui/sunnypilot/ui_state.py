@@ -40,6 +40,7 @@ class UIStateSP:
   def __init__(self):
     self.params = Params()
     self.CP_SP: custom.CarParamsSP | None = None
+    self.car_platform_bundle: dict | None = None  # CarPlatformBundle (a manual fingerprint), cached here for per-frame UI predicates
     self.has_icbm: bool = False
     self.is_sp_release: bool = self.params.get_bool("IsReleaseSpBranch")
     self.sm_services_ext = [
@@ -169,6 +170,7 @@ class UIStateSP:
     if CP_SP_bytes is not None:
       self.CP_SP = messaging.log_from_bytes(CP_SP_bytes, custom.CarParamsSP)
       self.has_icbm = self.CP_SP.intelligentCruiseButtonManagementAvailable and self.params.get_bool("IntelligentCruiseButtonManagement")
+    self.car_platform_bundle = self.params.get("CarPlatformBundle")
 
     self._enforce_constraints()
     source = get_active_source(chestnut=self.chestnut_present, chestnut_active=self.chestnut_active,

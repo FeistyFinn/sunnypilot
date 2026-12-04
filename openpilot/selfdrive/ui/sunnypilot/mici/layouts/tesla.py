@@ -6,7 +6,7 @@ See the LICENSE.md file in the root directory for more details.
 
 Lean comma 4 (mici) Tesla panel: cooperative steering, the MADS screen-button finger minimum, and the onroad
 VTB HUD toggle. Everything else (the MADS sub-settings) stays on sunnylink. Mirrors the 3X page
-(layouts/settings/vehicle/brands/tesla.py): same params, offroad-locked, picker hidden without the vehicle bus.
+(layouts/settings/vehicle/brands/tesla.py): same params, offroad-locked, picker shown with the vehicle bus or a manual Tesla fingerprint.
 """
 from collections.abc import Callable
 
@@ -15,7 +15,7 @@ from openpilot.common.params import Params
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigParamControl, BigToggle, GreyBigButton
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationDialog
 from openpilot.selfdrive.ui.ui_state import ui_state
-from openpilot.sunnypilot.mads.helpers import tesla_has_vehicle_bus
+from openpilot.sunnypilot.mads.helpers import tesla_screen_button_configurable
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.widgets.scroller import NavScroller
@@ -38,7 +38,8 @@ COOP_STEERING_DESC = ("Converts light steering input into steering-wheel rotatio
 SCREEN_BUTTON_DESC = ("A multi-finger press on the car's touchscreen toggles MADS. The count is a minimum: 3+ also fires on 4- and " +
                       "5-finger touches like map zoom or climate swipes, so a higher count avoids accidental toggles. " +
                       "Off leaves no way to toggle MADS, so it forces disengage-on-brake and unified engagement on, and picking a count " +
-                      "again does not restore your previous MADS settings. " +
+                      "again does not restore your previous MADS settings. With a manual fingerprint it is always " +
+                      "configurable; it takes effect only when the car's vehicle bus is detected at car start. " +
                       OFFROAD_NOTE)
 VTB_HUD_DESC = ("Shows a small VTB readout on the driving screen on drives with cooperative steering enabled (hidden " +
                 "while navigation is shown): " +
@@ -55,6 +56,12 @@ def make_off_confirm_dialog(confirm_callback: Callable[[], None]) -> BigConfirma
 
 
 def is_tesla_car() -> bool:
+  # Bundle-first, like sunnylink (capabilities.py) and the 3X vehicle page (vehicle/__init__.py get_brand): a manual
+  # fingerprint is the fallback when FW fingerprinting fails (e.g. after a Tesla update), and the last-seen CarParams may
+  # then be a stale MOCK -- or another brand's. Only without a manual selection does the last-seen CarParams decide.
+  bundle = ui_state.car_platform_bundle
+  if isinstance(bundle, dict) and bundle.get("brand"):
+    return bundle["brand"] == "tesla"
   return ui_state.CP is not None and ui_state.CP.brand == "tesla"
 
 
@@ -125,8 +132,9 @@ class TeslaLayoutMici(NavScroller):
     self._screen_button_btn = BigButton(tr("mads screen button"), tr(SCREEN_BUTTON_LABELS[self.screen_button_picker.selected]),
                                         description=tr(SCREEN_BUTTON_DESC))
     self._screen_button_btn.set_click_callback(lambda: gui_app.push_widget(self.screen_button_picker))
-    # The gesture only exists with the deprecated Tesla harness (VEHICLE bus present); CP_SP is None until a car is seen.
-    self._screen_button_btn.set_visible(lambda: tesla_has_vehicle_bus(ui_state.CP_SP))
+    # Shown when the car start detected the vehicle bus (the deprecated Tesla harness) or a manual Tesla fingerprint is
+    # selected; CP_SP is None until a car is seen. The one shared predicate also decides the 3X page and sunnylink.
+    self._screen_button_btn.set_visible(lambda: tesla_screen_button_configurable(ui_state.CP_SP, ui_state.car_platform_bundle))
     self._screen_button_btn.set_enabled(lambda: ui_state.is_offroad())
 
     self._vtb_hud_toggle = BigParamControl(tr("vtb hud"), "TeslaVtbHud", description=tr(VTB_HUD_DESC))

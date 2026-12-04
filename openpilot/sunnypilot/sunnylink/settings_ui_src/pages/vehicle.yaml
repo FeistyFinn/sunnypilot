@@ -91,7 +91,9 @@ sections:
       Finger also triggers on 4- and 5-finger presses, so a higher setting avoids accidental toggles from map zooms or
       climate swipes. Off disables the gesture. Takes effect at the start of the next drive. Note -- with Off there is
       no other way to toggle MADS, so the next drive also forces Steering Mode on Brake to Disengage and Unified
-      Engagement Mode on, and picking a finger count again does not restore your previous MADS settings.
+      Engagement Mode on, and picking a finger count again does not restore your previous MADS settings. With a
+      manual fingerprint this is always configurable; it takes effect only when the car's vehicle bus is detected at
+      car start.
     options:
     - value: 0
       label: 'Off'
@@ -102,9 +104,14 @@ sections:
     - value: 3
       label: 5 Finger
     visibility:
-    - type: capability
-      field: tesla_has_vehicle_bus
-      equals: true
+    - type: any
+      conditions:
+      - type: capability
+        field: tesla_has_vehicle_bus
+        equals: true
+      - type: capability
+        field: manual_fingerprint
+        equals: true
     enablement:
     - $ref: '#/macros/offroad'
   - key: TeslaVtbHud

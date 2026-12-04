@@ -29,6 +29,23 @@ def tesla_has_vehicle_bus(CP_SP: structs.CarParamsSP | None) -> bool:
   return CP_SP is not None and bool(CP_SP.flags & TeslaFlagsSP.HAS_VEHICLE_BUS)
 
 
+def tesla_manual_fingerprint(bundle) -> bool:
+  """True when the owner picked a Tesla platform by hand (CarPlatformBundle). A manual fingerprint is the fallback for
+  when a Tesla software update breaks FW fingerprinting, so it must not leave Tesla settings unreachable."""
+  return isinstance(bundle, dict) and bundle.get("brand") == "tesla" and bool(bundle.get("platform"))
+
+
+def tesla_screen_button_configurable(CP_SP: structs.CarParamsSP | None, bundle) -> bool:
+  """THE predicate for showing the MADS screen-button picker (comma 4 + comma 3X panels; sunnylink mirrors it in
+  settings_ui_src/pages/vehicle.yaml, locked by mads/tests/test_screen_button_visibility_parity.py).
+
+  Shown when the car start detected the vehicle bus, OR a manual Tesla fingerprint is selected -- then the choice is
+  stored ahead of the car start. Safety-neutral either way: TeslaMadsScreenButton is read only at car start and applied
+  only if HAS_VEHICLE_BUS is detected there (opendbc _initialize_tesla_mads_screen_button), and the panda and
+  carstate_ext both take N from that same CP_SP. Without the vehicle bus a stored count simply has no effect."""
+  return tesla_has_vehicle_bus(CP_SP) or tesla_manual_fingerprint(bundle)
+
+
 def is_mads_limited(brand: str, has_vehicle_bus: bool, screen_button: Callable[[], int]) -> bool:
   """THE MADS-limited predicate: True when the car only supports the limited MADS subset (Disengage-on-brake,
   UEM forced on, the MADS sub-settings locked).
