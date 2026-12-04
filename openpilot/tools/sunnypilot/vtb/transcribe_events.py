@@ -22,13 +22,19 @@ It REUSES the existing event detectors rather than reinventing rlog decoding:
 
 Events (one JSON object per line, in timeline order):
   mads_grant, mads_grant_timeout, mads_storm   -- finger-count health
-  engage, disengage                            -- selfdriveState.active edges
+  engage, disengage                            -- selfdriveState.active edges (openpilot's own engagement)
+  mads_engage, mads_disengage                  -- selfdriveStateSP.mads.active edges: under MADS lateral follows
+                                                  these, so a stalk cancel (selfdrive off, steering on) or a tap /
+                                                  brake / torque drop of MADS-only lateral shows up here. Each
+                                                  carries `cause` (onroadEvents + onroadEventsSP names published in
+                                                  the same selfdrived step) and the driver inputs at the edge.
   coop_on, coop_off                            -- cooperative-steering session edges
   ff_engaged, ff_idle                          -- inertia FF actually doing something (Schmitt-gated)
   deadzone_guard_violation                     -- the FF-must-be-0-in-deadzone canary (should never fire)
   segment_summary                              -- per-segment rollup (last line of each file)
 Each carries `t` (seconds from the route's first logged message, matching live_watch's clock) and
-`mono` (raw logMonoTime ns, for exact ordering / cross-segment joins).
+`mono` (raw logMonoTime ns, for exact ordering / cross-segment joins). A segment_summary's t/mono is the
+segment's own first message: initData is skipped, since every segment's initData carries the ROUTE start.
 
 Provenance: each events.meta.json also records the route's device + software (initData deviceType /
 dongleId / gitRemote / gitBranch, and which sunnypilot services were logged -- logio.route_provenance)
@@ -67,8 +73,12 @@ from openpilot.tools.sunnypilot.vtb.mads_events import MadsEventDetector, MADS_S
 from openpilot.tools.sunnypilot.vtb.live_watch import vtb_sample_qualifies, resolve_replay
 from openpilot.tools.sunnypilot.vtb.vtb_constants import DEADZONE_NM, FF_ON_NM, FF_OFF_NM, GUARD_EPS
 
-SCHEMA_VERSION = 2   # events.jsonl sidecar schema (independent of logio's signals.npz schema); 2 = + provenance
+SCHEMA_VERSION = 3   # events.jsonl sidecar schema (independent of logio's signals.npz schema); 2 = + provenance;
+                     # 3 = + mads_engage/mads_disengage, segment_summary t from the segment's own first message
 _MADS = set(MADS_SERVICES)
+# selfdrived publishes selfdriveState, onroadEvents, selfdriveStateSP, onroadEventsSP back to back in one 100 Hz step,
+# so the events that caused a MADS edge sit within ~1 ms of it on either side; 5 ms stays inside that step.
+CAUSE_WINDOW_S = 0.005
 
 
 def _seg_dir(rlog: str) -> str:
@@ -139,6 +149,10 @@ def transcribe_route(route: str, force: bool = False, device: str | None = None)
   det = MadsEventDetector()              # persists across the route's segments
   seen: set[str] = set()                 # MADS all-alive gate (mirrors run_replay's all(alive) guard)
   prev_active = prev_coop = None         # selfdriveState.active / coopActive edge state (persist)
+  prev_mads = None                       # selfdriveStateSP.mads.active edge state (persist)
+  recent_names: list[tuple[float, list[str]]] = []   # (t, names) of onroadEvents(SP) inside CAUSE_WINDOW_S
+  pending_cause: list[tuple[float, dict]] = []   # (edge t, event) still collecting same-step cause names
+  last_brake = False
   ff_on = False
   prev_guard = False
   last_vego = 0.0
@@ -160,12 +174,12 @@ def transcribe_route(route: str, force: bool = False, device: str | None = None)
 
     for msg in LogReader([rlog], sort_by_time=True):
       mono = msg.logMonoTime
+      w = msg.which()
       if route_t0 is None:
         route_t0 = mono
-      if seg_mono0 is None:
+      if seg_mono0 is None and w != "initData":   # every segment's initData is stamped with the ROUTE start
         seg_mono0 = mono
       t = (mono - route_t0) / 1e9
-      w = msg.which()
 
       # latest carState scalars (needed by the carStateSP block + storm vEgo); cached unconditionally
       if w == "carState":
@@ -173,6 +187,7 @@ def transcribe_route(route: str, force: bool = False, device: str | None = None)
         last_vego = float(cs.vEgo)
         last_spress = bool(cs.steeringPressed)
         last_storque = float(cs.steeringTorque)
+        last_brake = bool(cs.brakePressed)
 
       # --- MADS state machine (gated on all 5 MADS services alive, exactly like live_watch) ---
       if w in _MADS:
@@ -210,6 +225,25 @@ def transcribe_route(route: str, force: bool = False, device: str | None = None)
           events.append({"event": "engage" if act else "disengage", "t": round(t, 3), "mono": mono,
                          "enabled": bool(msg.selfdriveState.enabled)})
         prev_active = act
+
+      # --- MADS lateral engage / disengage (selfdriveStateSP.mads.active edges) + same-step cause ---
+      if w in ("onroadEvents", "onroadEventsSP"):
+        lst = msg.onroadEvents if w == "onroadEvents" else msg.onroadEventsSP.events
+        names = [str(e.name) for e in lst]
+        recent_names = [(rt, rn) for rt, rn in recent_names if t - rt <= CAUSE_WINDOW_S] + [(t, names)]
+        pending_cause = [(et, ev) for et, ev in pending_cause if t - et <= CAUSE_WINDOW_S]
+        for _, ev in pending_cause:
+          ev["cause"] = sorted(set(ev["cause"]) | set(names))
+      if w == "selfdriveStateSP":
+        mact = bool(msg.selfdriveStateSP.mads.active)
+        if prev_mads is not None and mact != prev_mads:
+          before = {n for rt, rn in recent_names if t - rt <= CAUSE_WINDOW_S for n in rn}
+          ev = {"event": "mads_engage" if mact else "mads_disengage", "t": round(t, 3), "mono": mono,
+                "cause": sorted(before), "vego": round(last_vego, 2), "brake": last_brake,
+                "steer_nm": round(last_storque, 3)}
+          events.append(ev)
+          pending_cause.append((t, ev))
+        prev_mads = mact
 
       # --- cooperative-steering FF telemetry (carStateSP.coopSteering @ 100 Hz) ---
       if w == "carStateSP":
