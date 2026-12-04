@@ -24,10 +24,12 @@ Events (one JSON object per line, in timeline order):
   mads_grant, mads_grant_timeout, mads_storm   -- finger-count health
   engage, disengage                            -- selfdriveState.active edges (openpilot's own engagement)
   mads_engage, mads_disengage                  -- selfdriveStateSP.mads.active edges: under MADS lateral follows
-                                                  these, so a stalk cancel (selfdrive off, steering on) or a tap /
-                                                  brake / torque drop of MADS-only lateral shows up here. Each
-                                                  carries `cause` (onroadEvents + onroadEventsSP names published in
-                                                  the same selfdrived step) and the driver inputs at the edge.
+                                                  these, so a tap / brake / torque / soft-disable drop of MADS-only
+                                                  lateral shows up here (a stalk TACC cancel is a selfdrive
+                                                  `disengage` with NO mads edge: steering continued). Each carries
+                                                  `new` (event names that appeared in the edge's own selfdrived
+                                                  step: the trigger), `active` (every event active after that
+                                                  step, e.g. a soft-disable's commIssue) and the driver inputs.
   coop_on, coop_off                            -- cooperative-steering session edges
   ff_engaged, ff_idle                          -- inertia FF actually doing something (Schmitt-gated)
   deadzone_guard_violation                     -- the FF-must-be-0-in-deadzone canary (should never fire)
@@ -76,9 +78,10 @@ from openpilot.tools.sunnypilot.vtb.vtb_constants import DEADZONE_NM, FF_ON_NM, 
 SCHEMA_VERSION = 3   # events.jsonl sidecar schema (independent of logio's signals.npz schema); 2 = + provenance;
                      # 3 = + mads_engage/mads_disengage, segment_summary t from the segment's own first message
 _MADS = set(MADS_SERVICES)
-# selfdrived publishes selfdriveState, onroadEvents, selfdriveStateSP, onroadEventsSP back to back in one 100 Hz step,
-# so the events that caused a MADS edge sit within ~1 ms of it on either side; 5 ms stays inside that step.
-CAUSE_WINDOW_S = 0.005
+# selfdrived publishes selfdriveState, onroadEvents?, selfdriveStateSP, onroadEventsSP? in that order every step, and
+# sends an event list only when it changes (or on a 1 Hz tick), each list being the FULL active set. So a MADS edge's
+# step is delimited by publish order, not by time (steps bunch to < 4 ms when selfdrived lags): its onroadEvents sits
+# between the step's selfdriveState and the edge, its onroadEventsSP between the edge and the next selfdriveState.
 
 
 def _seg_dir(rlog: str) -> str:
@@ -150,9 +153,14 @@ def transcribe_route(route: str, force: bool = False, device: str | None = None)
   seen: set[str] = set()                 # MADS all-alive gate (mirrors run_replay's all(alive) guard)
   prev_active = prev_coop = None         # selfdriveState.active / coopActive edge state (persist)
   prev_mads = None                       # selfdriveStateSP.mads.active edge state (persist)
-  recent_names: list[tuple[float, list[str]]] = []   # (t, names) of onroadEvents(SP) inside CAUSE_WINDOW_S
-  pending_cause: list[tuple[float, dict]] = []   # (edge t, event) still collecting same-step cause names
+  cur_ev: set[str] = set()               # the active onroadEvents / onroadEventsSP sets (last list published)
+  cur_sp: set[str] = set()
+  step_ev0: set[str] = set()             # ...as they stood when the current selfdrived step began
+  step_sp0: set[str] = set()
+  open_edge: dict | None = None          # a MADS edge still collecting its step's onroadEventsSP
+  prev_seg_no = None
   last_brake = False
+  outputs: list[tuple[str, str, list[dict], bool]] = []   # written after the whole route (late same-step names)
   ff_on = False
   prev_guard = False
   last_vego = 0.0
@@ -163,6 +171,13 @@ def transcribe_route(route: str, force: bool = False, device: str | None = None)
   tot_events = tot_storms = tot_guard = 0
   for seg_idx, rlog in enumerate(paths):
     sd = _seg_dir(rlog)
+    seg_no = int(os.path.basename(sd).rsplit("--", 1)[1])
+    if prev_seg_no is not None and seg_no != prev_seg_no + 1:
+      # a missing segment: an edge across the gap would carry the wrong time and driver inputs, so forget edge state
+      prev_active = prev_coop = prev_mads = open_edge = None
+      cur_ev, cur_sp, step_ev0, step_sp0 = set(), set(), set(), set()
+      ff_on = prev_guard = False
+    prev_seg_no = seg_no
     events: list[dict] = []
     seg_mono0 = None
     n = ncoop = nshadow = ncomp = nnudge = nqual = 0
@@ -220,29 +235,29 @@ def transcribe_route(route: str, force: bool = False, device: str | None = None)
 
       # --- engage / disengage (selfdriveState.active edges) ---
       if w == "selfdriveState":
+        open_edge = None                        # a new selfdrived step: the previous edge's step is complete
+        step_ev0, step_sp0 = set(cur_ev), set(cur_sp)
         act = bool(msg.selfdriveState.active)
         if prev_active is not None and act != prev_active:
           events.append({"event": "engage" if act else "disengage", "t": round(t, 3), "mono": mono,
                          "enabled": bool(msg.selfdriveState.enabled)})
         prev_active = act
 
-      # --- MADS lateral engage / disengage (selfdriveStateSP.mads.active edges) + same-step cause ---
-      if w in ("onroadEvents", "onroadEventsSP"):
-        lst = msg.onroadEvents if w == "onroadEvents" else msg.onroadEventsSP.events
-        names = [str(e.name) for e in lst]
-        recent_names = [(rt, rn) for rt, rn in recent_names if t - rt <= CAUSE_WINDOW_S] + [(t, names)]
-        pending_cause = [(et, ev) for et, ev in pending_cause if t - et <= CAUSE_WINDOW_S]
-        for _, ev in pending_cause:
-          ev["cause"] = sorted(set(ev["cause"]) | set(names))
-      if w == "selfdriveStateSP":
+      # --- MADS lateral engage / disengage (selfdriveStateSP.mads.active edges) + the step's events ---
+      if w == "onroadEvents":
+        cur_ev = {str(e.name) for e in msg.onroadEvents}
+      elif w == "onroadEventsSP":
+        cur_sp = {str(e.name) for e in msg.onroadEventsSP.events}
+        if open_edge is not None:               # the edge step's own onroadEventsSP (published after the edge)
+          open_edge["new"] = sorted(set(open_edge["new"]) | (cur_sp - step_sp0))
+          open_edge["active"] = sorted(cur_ev | cur_sp)
+      elif w == "selfdriveStateSP":
         mact = bool(msg.selfdriveStateSP.mads.active)
         if prev_mads is not None and mact != prev_mads:
-          before = {n for rt, rn in recent_names if t - rt <= CAUSE_WINDOW_S for n in rn}
-          ev = {"event": "mads_engage" if mact else "mads_disengage", "t": round(t, 3), "mono": mono,
-                "cause": sorted(before), "vego": round(last_vego, 2), "brake": last_brake,
-                "steer_nm": round(last_storque, 3)}
-          events.append(ev)
-          pending_cause.append((t, ev))
+          open_edge = {"event": "mads_engage" if mact else "mads_disengage", "t": round(t, 3), "mono": mono,
+                       "new": sorted(cur_ev - step_ev0), "active": sorted(cur_ev | cur_sp),
+                       "vego": round(last_vego, 2), "brake": last_brake, "steer_nm": round(last_storque, 3)}
+          events.append(open_edge)
         prev_mads = mact
 
       # --- cooperative-steering FF telemetry (carStateSP.coopSteering @ 100 Hz) ---
@@ -311,12 +326,17 @@ def transcribe_route(route: str, force: bool = False, device: str | None = None)
                "j_used": sorted(j_used),
                "mads": {**seg_mads, "lkas_taps": seg_lkas}}
     events.append(summary)
-    _write_sidecar(sd, rlog, events, {"route": route, "seg": os.path.basename(sd), "device": dev_name,
-                                      "provenance": prov, "mads_monitor": _MADS <= seen})
+    outputs.append((sd, rlog, events, _MADS <= seen))
 
     tot_events += len(events)
     tot_storms += seg_mads["storms"]
     tot_guard += g_viol
+
+  # Written only now: a MADS edge in a segment's last step keeps collecting that step's onroadEventsSP, which can be
+  # logged at the start of the next segment. (A crash mid-route leaves the route stale, so it re-transcribes whole.)
+  for sd, rlog, events, mads_alive in outputs:
+    _write_sidecar(sd, rlog, events, {"route": route, "seg": os.path.basename(sd), "device": dev_name,
+                                      "provenance": prov, "mads_monitor": mads_alive})
 
   return {"route": route, "skipped": False, "n_segs": len(paths),
           "events": tot_events, "storms": tot_storms, "guard": tot_guard,
