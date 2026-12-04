@@ -116,36 +116,76 @@ class TestSegmentSummaryClock(OpenpilotTestCase):
     self.assertEqual(s1["mono"], _ns(1.01))
 
 
+def _step(t: float, mads_active: bool, events=None, events_sp=None, **cs):
+  """One selfdrived step in its publish order: carState, selfdriveState, onroadEvents?, selfdriveStateSP, onroadEventsSP?"""
+  msgs = [_cs(t, **cs), _sd(False, t + 0.0001)]
+  if events is not None:
+    msgs.append(_events(t + 0.0002, events))
+  msgs.append(_sd_sp(mads_active, t + 0.0003))
+  if events_sp is not None:
+    msgs.append(_events_sp(t + 0.0004, events_sp))
+  return msgs
+
+
+def _edges(evs):
+  return [e for e in evs if e["event"] in ("mads_engage", "mads_disengage")]
+
+
 class TestMadsLateralEdges(OpenpilotTestCase):
   def test_mads_only_engage_and_disengage_are_transcribed(self, tmp_path):
     seg = _write_seg(tmp_path, 0, _mads_steps(0.0, 10, active_from=0.2, active_until=0.6))
     transcribe_events.transcribe_route(seg)
     evs = _read(seg)
-    mads = [(e["event"], e["t"]) for e in evs if e["event"] in ("mads_engage", "mads_disengage")]
-    self.assertEqual(mads, [("mads_engage", 0.2), ("mads_disengage", 0.6)])   # t is rounded to ms like every event
+    self.assertEqual([(e["event"], e["t"]) for e in _edges(evs)], [("mads_engage", 0.2), ("mads_disengage", 0.6)])
     self.assertFalse([e for e in evs if e["event"] in ("engage", "disengage")])   # selfdrive never went active
 
-  def test_disengage_cause_includes_the_same_step_onroad_events(self, tmp_path):
-    # onroadEvents is published BEFORE selfdriveStateSP in a step, onroadEventsSP AFTER it: both belong to the edge.
-    msgs = _mads_steps(0.0, 10, active_from=0.2, active_until=0.6)
-    msgs += [_events(0.6002, ["steerDisengage"]), _events_sp(0.6004, ["lkasDisable"]),
-             _events_sp(0.9004, ["silentLkasEnable"])]                            # a later step: not part of the edge
+  def test_new_is_the_same_step_trigger_and_active_the_whole_set(self, tmp_path):
+    msgs = [*_step(0.0, True, events=[]), *_step(0.1, True, events=["gasPressedOverride"]), *_step(0.2, True),
+            *_step(0.3, False, events=["gasPressedOverride", "steerDisengage"], events_sp=["lkasDisable"]),
+            *_step(0.4, False, events=["gasPressedOverride"], events_sp=["silentLkasEnable"])]  # a later step
     seg = _write_seg(tmp_path, 0, msgs)
     transcribe_events.transcribe_route(seg)
     dis = [e for e in _read(seg) if e["event"] == "mads_disengage"]
     self.assertEqual(len(dis), 1)
-    self.assertEqual(dis[0]["cause"], ["lkasDisable", "steerDisengage"])
+    self.assertEqual(dis[0]["new"], ["lkasDisable", "steerDisengage"])                 # persistent gas override is not new
+    self.assertEqual(dis[0]["active"], ["gasPressedOverride", "lkasDisable", "steerDisengage"])
 
-  def test_edge_at_a_segment_boundary_survives_the_next_segments_events(self, tmp_path):
-    # the edge's same-step cause window is still open when seg 0 ends; seg 1's first onroadEvents must not trip on it
-    _write_seg(tmp_path, 0, _mads_steps(0.0, 5, active_from=0.0, active_until=0.4))
-    seg1 = _write_seg(tmp_path, 1, [_events_sp(0.4004, ["lkasDisable"]), *_mads_steps(0.5, 5, active_from=9, active_until=9)])
+  def test_soft_disable_expiry_reports_the_active_set(self, tmp_path):
+    # commIssue appears, MADS soft-disables and drops ~later with NO event list published in the edge step (unchanged set)
+    msgs = [*_step(0.0, True, events=[]), *_step(0.1, True, events=["commIssue"]),
+            *[m for i in range(2, 6) for m in _step(i / 10, True)], *_step(0.6, False)]
+    seg = _write_seg(tmp_path, 0, msgs)
+    transcribe_events.transcribe_route(seg)
+    dis = [e for e in _read(seg) if e["event"] == "mads_disengage"][0]
+    self.assertEqual(dis["new"], [])
+    self.assertEqual(dis["active"], ["commIssue"])
+
+  def test_bunched_steps_do_not_leak_neighbouring_events(self, tmp_path):
+    # selfdrived lagging: steps 4 ms apart. Only the edge step's own lists may count as new.
+    msgs = [*_step(0.5, True, events=[], events_sp=["pedalPressedAlertOnly"]),
+            *_step(0.504, False, events=["steerDisengage"], events_sp=["lkasDisable"]),
+            *_step(0.508, False, events=[], events_sp=["silentLkasEnable"])]
+    seg = _write_seg(tmp_path, 0, msgs)
+    transcribe_events.transcribe_route(seg)
+    dis = [e for e in _read(seg) if e["event"] == "mads_disengage"][0]
+    self.assertEqual(dis["new"], ["lkasDisable", "steerDisengage"])
+
+  def test_edge_at_a_segment_boundary_keeps_the_next_segments_same_step_events(self, tmp_path):
+    seg0 = _write_seg(tmp_path, 0, [m for i in range(4) for m in _step(i / 10, True)] + _step(0.4, False))
+    _write_seg(tmp_path, 1, [_events_sp(0.4004, ["lkasDisable"]), *[m for i in range(5, 9) for m in _step(i / 10, False)]])
     transcribe_events.transcribe_route(str(tmp_path))
-    self.assertTrue(_read(seg1))
+    dis = [e for e in _read(seg0) if e["event"] == "mads_disengage"]
+    self.assertEqual(len(dis), 1)
+    self.assertEqual(dis[0]["new"], ["lkasDisable"])                                  # logged in seg 1, same step
+
+  def test_a_missing_segment_does_not_fake_an_edge(self, tmp_path):
+    _write_seg(tmp_path, 0, [m for i in range(5) for m in _step(i / 10, True)])
+    seg2 = _write_seg(tmp_path, 2, [m for i in range(5) for m in _step(120 + i / 10, False)])   # seg 1 absent
+    transcribe_events.transcribe_route(str(tmp_path))
+    self.assertEqual(_edges(_read(seg2)), [])
 
   def test_disengage_records_driver_inputs_at_the_edge(self, tmp_path):
-    msgs = [_cs(0.0), _sd(False, 0.0001), _sd_sp(True, 0.0003),
-            _cs(0.1, brake=True, torque=-1.25, vego=7.5), _sd(False, 0.1001), _sd_sp(False, 0.1003)]
+    msgs = [*_step(0.0, True), *_step(0.1, False, brake=True, torque=-1.25, vego=7.5)]
     seg = _write_seg(tmp_path, 0, msgs)
     transcribe_events.transcribe_route(seg)
     dis = [e for e in _read(seg) if e["event"] == "mads_disengage"][0]
