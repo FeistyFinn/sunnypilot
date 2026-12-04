@@ -39,6 +39,7 @@ CAPABILITY_FIELDS = (
   "is_sp_release",
   "is_development",
   "tesla_has_vehicle_bus",
+  "manual_fingerprint",
   "has_stop_and_go",
   "stock_longitudinal",
   "device_type",
@@ -63,6 +64,7 @@ CAPABILITY_LABELS: dict[str, str] = {
   "is_sp_release": "SP release branch",
   "is_development": "Development branch",
   "tesla_has_vehicle_bus": "Tesla vehicle bus",
+  "manual_fingerprint": "Manual vehicle fingerprint selected",
   "has_stop_and_go": "Stop and Go",
   "stock_longitudinal": "stock longitudinal",
   "device_type": "Device type",
@@ -85,6 +87,7 @@ CAR_CAPABILITY_FIELDS = (
   "steer_control_type",
   "has_bsm",
   "tesla_has_vehicle_bus",
+  "manual_fingerprint",
   "has_stop_and_go",
   "subaru_has_sng",
   "hyundai_alpha_long_available",
@@ -176,6 +179,8 @@ def generate_capabilities(params: Params | None = None) -> dict:
   # Bundle-first brand resolution; CP is fallback only.
   if bundle_brand:
     caps["brand"] = bundle_brand
+  # A vehicle selected by hand: the fallback when FW fingerprinting fails (e.g. after a Tesla software update).
+  caps["manual_fingerprint"] = bool(bundle_platform)
 
   # CarParams-derived capabilities
   CP = None

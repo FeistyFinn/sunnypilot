@@ -23,6 +23,7 @@ from openpilot.system.ui.widgets.slider import RedBigSlider
 
 ORDINALS = (MadsScreenButtonType.OFF, MadsScreenButtonType.THREE_FINGER, MadsScreenButtonType.FOUR_FINGER, MadsScreenButtonType.FIVE_FINGER)
 COUNTS = ORDINALS[1:]
+TESLA_BUNDLE = {"platform": "TESLA_MODEL_3", "make": "Tesla", "brand": "tesla", "model": "Model 3 (with HW3)"}
 
 
 class TeslaMiciTestCase(OpenpilotTestCase):
@@ -34,7 +35,8 @@ class TeslaMiciTestCase(OpenpilotTestCase):
                                 (tesla.ui_state, "update_params", self.update_params),  # never read the host's real params
                                 (tesla.ui_state, "started", False),
                                 (tesla.ui_state, "CP", SimpleNamespace(brand="tesla")),
-                                (tesla.ui_state, "CP_SP", SimpleNamespace(flags=TeslaFlagsSP.HAS_VEHICLE_BUS))):
+                                (tesla.ui_state, "CP_SP", SimpleNamespace(flags=TeslaFlagsSP.HAS_VEHICLE_BUS)),
+                                (tesla.ui_state, "car_platform_bundle", None)):
       patcher = mock.patch.object(target, attr, value)
       patcher.start()
       self.addCleanup(patcher.stop)
@@ -167,10 +169,56 @@ class TestOffroadLockAndGating(TeslaMiciTestCase):
         self.assertEqual(btn.is_visible, visible)
     self.assertTrue(self.panel._coop_toggle.is_visible)  # coop steering does not need the vehicle bus
 
+  def test_manual_tesla_fingerprint_shows_the_picker_without_the_vehicle_bus(self):
+    """A manual fingerprint is the fallback when a Tesla update breaks FW fingerprinting: the picker must be
+    configurable then even though no car start has written HAS_VEHICLE_BUS yet."""
+    btn = self.panel._screen_button_btn
+    for cp_sp, bundle, visible in ((None, TESLA_BUNDLE, True), (SimpleNamespace(flags=0), TESLA_BUNDLE, True),
+                                   (None, {"platform": "TOYOTA_RAV4", "brand": "toyota"}, False),
+                                   (None, {"platform": "", "brand": "tesla"}, False), (None, None, False)):
+      with self.subTest(cp_sp=cp_sp, bundle=bundle), mock.patch.object(tesla.ui_state, "CP_SP", cp_sp), \
+           mock.patch.object(tesla.ui_state, "car_platform_bundle", bundle):
+        self.assertEqual(btn.is_visible, visible)
+
   def test_settings_button_is_tesla_only(self):
     for cp, expected in ((None, False), (SimpleNamespace(brand="toyota"), False), (SimpleNamespace(brand="tesla"), True)):
       with self.subTest(cp=cp), mock.patch.object(tesla.ui_state, "CP", cp):
         self.assertEqual(is_tesla_car(), expected)
+
+  def test_settings_button_follows_a_manual_tesla_fingerprint(self):
+    """Bundle-first like sunnylink and the 3X vehicle page: a manual Tesla fingerprint shows the panel even while the
+    last-seen CarParams are a stale MOCK (stock, or a failed fingerprint after a Tesla update)."""
+    for cp, bundle, expected in ((SimpleNamespace(brand="mock"), TESLA_BUNDLE, True), (None, TESLA_BUNDLE, True),
+                                 (SimpleNamespace(brand="mock"), {"platform": "TOYOTA_RAV4", "brand": "toyota"}, False),
+                                 (SimpleNamespace(brand="mock"), None, False),
+                                 # bundle-first: a manual NON-Tesla selection hides the panel even over a stale Tesla CP,
+                                 # as on sunnylink and the 3X page (the forced platform starts the car as that brand)
+                                 (SimpleNamespace(brand="tesla"), {"platform": "TOYOTA_RAV4", "brand": "toyota"}, False),
+                                 (SimpleNamespace(brand="tesla"), None, True)):
+      with self.subTest(cp=cp, bundle=bundle), mock.patch.object(tesla.ui_state, "CP", cp), \
+           mock.patch.object(tesla.ui_state, "car_platform_bundle", bundle):
+        self.assertEqual(is_tesla_car(), expected)
+
+
+class TestUiStateBundleCache(TeslaMiciTestCase):
+  def test_update_params_refreshes_the_manual_fingerprint(self):
+    """The panel predicates read ui_state.car_platform_bundle every frame, so the periodic UIStateSP.update_params must
+    refresh it from CarPlatformBundle -- selecting or removing a manual fingerprint (on-device or via sunnylink) has to
+    show/hide the Tesla panel and the picker without a restart."""
+    from openpilot.selfdrive.ui.sunnypilot.ui_state import UIStateSP
+    # CP/CP_SP None: no car seen yet, so is_tesla_car() and the picker can only come from the bundle
+    with mock.patch.object(tesla.ui_state, "params", self.params), mock.patch.object(tesla.ui_state, "CP", None), \
+         mock.patch.object(tesla.ui_state, "CP_SP", None):
+      self.params.put("CarPlatformBundle", TESLA_BUNDLE, block=True)
+      UIStateSP.update_params(tesla.ui_state)
+      self.assertEqual(tesla.ui_state.car_platform_bundle, TESLA_BUNDLE)
+      self.assertTrue(is_tesla_car())
+      self.assertTrue(self.panel._screen_button_btn.is_visible)
+      self.params.remove("CarPlatformBundle")
+      UIStateSP.update_params(tesla.ui_state)
+      self.assertIsNone(tesla.ui_state.car_platform_bundle)
+      self.assertFalse(is_tesla_car())
+      self.assertFalse(self.panel._screen_button_btn.is_visible)
 
 
 class TestRefreshFromParams(TeslaMiciTestCase):

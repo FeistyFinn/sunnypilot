@@ -12,6 +12,7 @@ the same commit so the bump shows up in code review.
 """
 from __future__ import annotations
 
+from typing import cast
 
 from openpilot.sunnypilot.sunnylink.capabilities import (
   CAPABILITY_DEFAULTS,
@@ -21,6 +22,7 @@ from openpilot.sunnypilot.sunnylink.capabilities import (
   PROTOCOL_VERSION,
   generate_capabilities,
 )
+from openpilot.common.params import Params
 from openpilot.common.test import OpenpilotTestCase
 
 
@@ -100,3 +102,38 @@ class TestCapabilitiesShape(OpenpilotTestCase):
     assert isinstance(caps["brand"], str)
     assert isinstance(caps["steer_control_type"], str)
     assert isinstance(caps["device_type"], str)
+
+
+class _BundleParams:
+  """Only CarPlatformBundle is set; every other key reads as unset."""
+  def __init__(self, bundle):
+    self._bundle = bundle
+
+  def get(self, key, *args, **kwargs):
+    return self._bundle if key == "CarPlatformBundle" else None
+
+  def get_bool(self, key, *args, **kwargs):
+    return False
+
+
+class TestManualFingerprint(OpenpilotTestCase):
+  """manual_fingerprint: a vehicle was selected by hand (CarPlatformBundle has a platform). Additive, so no
+  PROTOCOL_VERSION bump. The Tesla MADS screen button uses it so a manual fingerprint -- the fallback when a Tesla
+  software update breaks FW fingerprinting -- does not leave the picker behind "start the vehicle"."""
+
+  def test_field_registered(self):
+    assert "manual_fingerprint" in CAPABILITY_FIELDS
+    assert "manual_fingerprint" in CAPABILITY_LABELS
+    assert "manual_fingerprint" in CAR_CAPABILITY_FIELDS   # bundle-derived, like brand
+
+  def test_default_is_false(self, caps):
+    assert caps["manual_fingerprint"] is False
+
+  def test_true_with_a_selected_platform(self):
+    caps = generate_capabilities(cast(Params, _BundleParams({"platform": "TESLA_MODEL_3", "brand": "tesla"})))
+    assert caps["manual_fingerprint"] is True
+    assert caps["brand"] == "tesla"
+
+  def test_false_without_a_platform(self):
+    for bundle in (None, {}, {"brand": "tesla"}, {"platform": "", "brand": "tesla"}):
+      assert generate_capabilities(cast(Params, _BundleParams(bundle)))["manual_fingerprint"] is False, bundle

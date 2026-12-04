@@ -4,9 +4,9 @@ Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
 This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
-from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.vehicle.brands.base import BrandSettings
 from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.sunnypilot.mads.helpers import tesla_screen_button_configurable
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.sunnypilot.widgets.list_view import multiple_button_item_sp, toggle_item_sp
 
@@ -58,10 +58,9 @@ class TeslaSettings(BrandSettings):
     self.coop_steering_toggle.set_description(coop_steering_desc)
     self.mads_screen_button.set_description(mads_screen_button_desc)
 
-    # The gesture only exists on cars wired with the deprecated Tesla harness (VEHICLE bus present),
-    # so hide the picker outright otherwise. CP_SP is None until the car has been seen once.
-    has_vehicle_bus = ui_state.CP_SP is not None and bool(ui_state.CP_SP.flags & TeslaFlagsSP.HAS_VEHICLE_BUS)
-    self.mads_screen_button.set_visible(has_vehicle_bus)
+    # Shown when the car start detected the vehicle bus (the deprecated Tesla harness) or a manual Tesla fingerprint is
+    # selected (the fallback when a Tesla update breaks FW fingerprinting); CP_SP is None until the car has been seen.
+    self.mads_screen_button.set_visible(tesla_screen_button_configurable(ui_state.CP_SP, ui_state.car_platform_bundle))
 
     offroad = ui_state.is_offroad()
     self.coop_steering_toggle.action_item.set_enabled(offroad)

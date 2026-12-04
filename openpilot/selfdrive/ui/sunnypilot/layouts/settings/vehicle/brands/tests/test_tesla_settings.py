@@ -95,6 +95,21 @@ class TestTeslaSettings(OpenpilotTestCase):
     settings.update_settings()
     assert settings.mads_screen_button.is_visible
 
+  def test_mads_screen_button_shown_with_manual_tesla_fingerprint(self, monkeypatch):
+    """A manual fingerprint is the fallback when a Tesla update breaks FW fingerprinting, so the picker is
+    configurable with it even before a car start has written HAS_VEHICLE_BUS (the shared helper decides)."""
+    from openpilot.selfdrive.ui.sunnypilot.layouts.settings.vehicle.brands.tesla import TeslaSettings
+    from openpilot.selfdrive.ui.ui_state import ui_state
+
+    settings = TeslaSettings()
+    monkeypatch.setattr(ui_state, "is_offroad", lambda: True)
+    monkeypatch.setattr(ui_state, "CP_SP", None)
+    for bundle, visible in (({"platform": "TESLA_MODEL_3", "brand": "tesla"}, True), ({"platform": "", "brand": "tesla"}, False),
+                            ({"platform": "TOYOTA_RAV4", "brand": "toyota"}, False), (None, False)):
+      monkeypatch.setattr(ui_state, "car_platform_bundle", bundle)
+      settings.update_settings()
+      assert settings.mads_screen_button.is_visible == visible, bundle
+
   def test_update_settings_locks_toggle_onroad(self, monkeypatch):
     """The settings widgets are editable only offroad (matches the panda safety gate that blocks
     the params while the car is on). update_settings() must not crash and must reflect the

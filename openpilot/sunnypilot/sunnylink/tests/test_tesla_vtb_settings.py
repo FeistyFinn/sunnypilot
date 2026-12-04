@@ -90,9 +90,15 @@ class TestTeslaVtbSettings(OpenpilotTestCase):
     assert "Disengage" in desc and "Unified Engagement Mode" in desc
     assert "does not restore" in desc
 
-  def test_screen_button_needs_vehicle_bus(self, schema):
+  def test_screen_button_needs_vehicle_bus_or_manual_fingerprint(self, schema):
+    """Shown when the car start detected the vehicle bus OR a manual fingerprint is selected (the fallback when a Tesla
+    update breaks FW fingerprinting). openpilot/sunnypilot/mads/tests/test_screen_button_visibility_parity.py locks the
+    semantics against the Python predicate the device panels use; this pins the compiled shape."""
     visibility = _tesla_items(schema)["TeslaMadsScreenButton"].get("visibility") or []
-    assert {"type": "capability", "field": "tesla_has_vehicle_bus", "equals": True} in visibility
+    assert visibility == [{"type": "any", "conditions": [
+      {"type": "capability", "field": "tesla_has_vehicle_bus", "equals": True},
+      {"type": "capability", "field": "manual_fingerprint", "equals": True},
+    ]}]
 
   def test_inertia_j_range_is_used_verbatim(self, schema):
     """Every offered J must reach the shadow feed-forward unchanged: coop_steering clips J to
