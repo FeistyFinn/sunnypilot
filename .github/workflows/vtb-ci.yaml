@@ -95,11 +95,20 @@ jobs:
       # classes only. A bare `def test_*` or a plain `class TestX:` now loads with ZERO tests and no
       # error, so a VTB test that drifts back to pytest style silently drops out of this job rather
       # than failing it. There is no `slow` marker any more -- this is the whole suite, as upstream runs it.
+      # Upstream's openpilot/tools/lib/tests/test_logreader.py::test_run_across_segments forks a multiprocessing pool
+      # inside a test-runner worker that already has threads, and intermittently DEADLOCKS (3 of 6 runs on 2026-12-03,
+      # pinned with a faulthandler stall dump). A normal run takes ~4-5 min, so give each attempt 15 min and retry
+      # ONCE, and only on a timeout -- a real test failure still fails the job on the first attempt.
       - name: Run unit tests
-        timeout-minutes: 30
+        timeout-minutes: 40
         env:
           RAYLIB_BACKEND: headless
-        run: tools/op.sh test
+        run: |
+          rc=0; timeout -k 20 900 tools/op.sh test || rc=$?
+          if [ "$rc" -ne 124 ] && [ "$rc" -ne 137 ]; then exit "$rc"; fi   # 137: timeout escalated to SIGKILL
+          echo "::warning::unit tests hung (known upstream test_logreader fork deadlock); retrying once"
+          pkill -f tools/test_runner.py || true
+          timeout -k 20 900 tools/op.sh test
 
   tesla_safety:
     name: tesla safety
