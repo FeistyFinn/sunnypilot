@@ -250,7 +250,7 @@ class TestRender(StripTestCase):
   def test_yields_while_top_of_screen_is_taken(self):
     self.frame(_sm(_coop(active=True)))
     self.strip.set_can_draw(False)
-    bg, text = self._render(5)
+    bg, _text = self._render(5)
     bg.assert_not_called()
 
 

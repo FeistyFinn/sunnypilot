@@ -22,6 +22,7 @@ Run on the device (build + deps live there):
   PYTHONPATH=/data/openpilot /usr/local/venv/bin/python /data/openpilot/openpilot/tools/sunnypilot/vtb/storm_button_replay.py \
       /data/media/0/realdata/<route>--0 /data/media/0/realdata/<route>--1 [...]
 """
+import itertools
 import sys
 import os
 
@@ -111,7 +112,7 @@ def main(seg_paths):
   t_lkas, t_unk = summarize_events(test_evs)
 
   def min_gap(ts):
-    return min((b - a for a, b in zip(ts, ts[1:], strict=False)), default=float("inf"))
+    return min((b - a for a, b in itertools.pairwise(ts)), default=float("inf"))
 
   print(f"\ncarState frames processed : {n_carstate}")
   print(f"touch-count histogram     : {dict(sorted(touch_hist.items()))}")

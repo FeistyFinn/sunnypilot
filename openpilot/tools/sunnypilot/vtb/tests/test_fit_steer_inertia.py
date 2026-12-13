@@ -86,7 +86,7 @@ class TestFitSteerInertia(unittest.TestCase):
     alpha_noisy = alpha + 0.4 * rng.standard_normal(n)
     tau = tau + 0.01 * rng.standard_normal(n)
     X = np.column_stack([alpha_noisy, np.tanh(omega / COULOMB_OMEGA0), omega, theta])
-    coef, intercept, var0 = tls_fit(X, tau)
+    coef, _intercept, var0 = tls_fit(X, tau)
     assert abs(coef[0] - J) < 0.03            # J recovered despite regressor noise
     assert abs(coef[1] - Fc) < 0.03           # Coulomb term recovered
     assert np.isfinite(var0) and var0 > 0
