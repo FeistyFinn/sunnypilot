@@ -95,11 +95,13 @@ jobs:
       # classes only. A bare `def test_*` or a plain `class TestX:` now loads with ZERO tests and no
       # error, so a VTB test that drifts back to pytest style silently drops out of this job rather
       # than failing it. There is no `slow` marker any more -- this is the whole suite, as upstream runs it.
-      # Upstream's openpilot/tools/lib/tests/test_logreader.py::test_run_across_segments forks a multiprocessing pool
-      # inside a test-runner worker that already has threads, and intermittently DEADLOCKS (3 of 6 runs on 2026-12-03,
-      # pinned with a faulthandler stall dump). A normal run takes ~4-5 min, so give each attempt 15 min and retry
-      # ONCE, and only when `timeout` itself fired (124) -- a real test failure, a crash or an OOM kill (e.g. 137 from
-      # a SIGKILL timeout did not send) still fails the job on the first attempt, and a second hang fails it with 124.
+      # The "unit tests hung" failures (3 of 6 runs on 2026-12-03, 2 of 2 on 2026-12-13) were OUR leak, not an upstream
+      # deadlock: test_tesla_settings' window left gui_app's SIGINT/SIGTERM handlers in its test-runner worker, so
+      # children that later tests forked there (test_messaging's recv_one_retry process, logreader's Pool) survived a
+      # single SIGTERM and the worker hung at pool shutdown. Fixed in that module's fixture and pinned by
+      # test_tesla_settings_fixture.py. A normal run takes ~4-5 min; the 15 min timeout + ONE retry stays as a backstop,
+      # and only when `timeout` itself fired (124) -- a real test failure, a crash or an OOM kill (e.g. 137 from a
+      # SIGKILL timeout did not send) still fails the job on the first attempt, and a second hang fails it with 124.
       - name: Run unit tests
         timeout-minutes: 40
         env:
@@ -107,7 +109,7 @@ jobs:
         run: |
           rc=0; timeout -k 20 900 tools/op.sh test || rc=$?
           if [ "$rc" -ne 124 ]; then exit "$rc"; fi
-          echo "::warning::unit tests hung (known upstream test_logreader fork deadlock); retrying once"
+          echo "::warning::unit tests hung (timeout fired); retrying once -- a hang is a bug: look for a leaked signal handler or an unjoined child"
           timeout -k 20 900 tools/op.sh test
 
   tesla_safety:
