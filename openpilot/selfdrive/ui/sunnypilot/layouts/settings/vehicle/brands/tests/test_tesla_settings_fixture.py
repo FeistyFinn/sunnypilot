@@ -29,21 +29,44 @@ def _fake_init_window(title, fps=60):
     signal.signal(signum, _window_close_handler)
 
 
+def _failing_init_window(title, fps=60):
+  # init_window installs the handlers first and only then opens the window and loads fonts, so a later failure
+  # (e.g. a missing font atlas) leaves the handlers behind
+  _fake_init_window(title, fps)
+  raise RuntimeError("window setup failed after the handlers were installed")
+
+
 class TestTeslaSettingsModuleFixture(unittest.TestCase):
+  def setUp(self):
+    self.before = {signum: signal.getsignal(signum) for signum in SIGNALS}
+
+  def tearDown(self):
+    for signum, handler in self.before.items():
+      signal.signal(signum, handler)
+
+  def _handlers(self):
+    return {signum: signal.getsignal(signum) for signum in SIGNALS}
+
   def test_module_fixture_restores_signal_handlers(self):
-    before = {signum: signal.getsignal(signum) for signum in SIGNALS}
-    try:
-      with mock.patch.object(sys, "platform", "linux"), \
-           mock.patch.object(fixture_module.gui_app, "init_window", side_effect=_fake_init_window), \
-           mock.patch.object(fixture_module.gui_app, "close"):
+    with mock.patch.object(sys, "platform", "linux"), \
+         mock.patch.object(fixture_module.gui_app, "init_window", side_effect=_fake_init_window), \
+         mock.patch.object(fixture_module.gui_app, "close"):
+      fixture_module.setUpModule()
+      # the window really took the handlers -- otherwise the restore check below proves nothing
+      self.assertIs(signal.getsignal(signal.SIGTERM), _window_close_handler)
+      fixture_module.tearDownModule()
+      unittest.case.doModuleCleanups()  # what unittest's suite runs right after tearDownModule
+    self.assertEqual(self._handlers(), self.before)
+
+  def test_handlers_restored_when_window_setup_fails(self):
+    # unittest skips tearDownModule when setUpModule raises, but still runs the module cleanups
+    with mock.patch.object(sys, "platform", "linux"), \
+         mock.patch.object(fixture_module.gui_app, "init_window", side_effect=_failing_init_window), \
+         mock.patch.object(fixture_module.gui_app, "close"):
+      with self.assertRaises(RuntimeError):
         fixture_module.setUpModule()
-        # the window really took the handlers -- otherwise the restore check below proves nothing
-        self.assertIs(signal.getsignal(signal.SIGTERM), _window_close_handler)
-        fixture_module.tearDownModule()
-      self.assertEqual({signum: signal.getsignal(signum) for signum in SIGNALS}, before)
-    finally:
-      for signum, handler in before.items():
-        signal.signal(signum, handler)
+      unittest.case.doModuleCleanups()  # what unittest's suite runs when setUpModule raises
+    self.assertEqual(self._handlers(), self.before)
 
 
 if __name__ == "__main__":
