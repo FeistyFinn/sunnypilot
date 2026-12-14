@@ -20,7 +20,11 @@ from openpilot.system.ui.lib.application import gui_app
 # its worker processes, so put the old ones back: a child that a later test forks from this worker otherwise survives
 # a single SIGTERM and hangs the worker at pool shutdown (test_tesla_settings_fixture.py has the whole story).
 _SIGNALS = (signal.SIGINT, signal.SIGTERM)
-_saved_handlers: dict = {}
+
+
+def _restore_signal_handlers(saved):
+  for signum, handler in saved.items():
+    signal.signal(signum, handler)
 
 
 def setUpModule():
@@ -29,18 +33,15 @@ def setUpModule():
   # test as "segfaults" (mici/tests/test_widget_leaks.py). vtb-ci runs this suite on Linux.
   if sys.platform == "darwin":
     raise unittest.SkipTest("raylib_nb InitWindow segfaults intermittently on macOS")
-  _saved_handlers.update({signum: signal.getsignal(signum) for signum in _SIGNALS})
+  # A module cleanup, not tearDownModule: unittest skips tearDownModule when setUpModule raises, and init_window
+  # installs the handlers before the steps that can fail (window, fonts). Cleanups run on both paths, after tearDownModule.
+  unittest.addModuleCleanup(_restore_signal_handlers, {signum: signal.getsignal(signum) for signum in _SIGNALS})
   # The Tesla settings page builds raylib widgets, which need the font context initialized.
   gui_app.init_window("tesla-settings-test")
 
 
 def tearDownModule():
-  try:
-    gui_app.close()
-  finally:
-    for signum, handler in _saved_handlers.items():
-      signal.signal(signum, handler)
-    _saved_handlers.clear()
+  gui_app.close()
 
 
 class _FakeCPSP:
