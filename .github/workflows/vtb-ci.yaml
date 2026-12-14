@@ -60,11 +60,12 @@ jobs:
     # BLOCKING gate. The build is green again — the earlier upstream
     # x264/SConstruct:73 vendored-library breakage (scons: *** Unexpected
     # non-vendored library 'x264') has been fixed, so continue-on-error is gone.
-    # The ~12-min scons build + not-slow suite runs on pull_request / workflow_dispatch,
+    # The ~12-min scons build + full unittest suite runs on pull_request / workflow_dispatch,
     # and on EVERY push to the PUBLIC repo (FeistyFinn/sunnypilot — Actions are free there,
     # so each /vtb-publish gets a full build+test). On the PRIVATE dev repo it stays gated
     # off push to conserve free-tier Actions minutes; lint + tesla safety carry every push.
-    # Run on demand:  gh workflow run vtb-ci.yaml --ref vtb-port
+    # Run on demand:  gh workflow run vtb-ci.yaml -R <owner>/<repo> --ref vtb-port
+    # (pass -R: with an 'upstream' remote configured, gh otherwise targets sunnypilot/sunnypilot)
     if: github.event_name != 'push' || github.repository == 'FeistyFinn/sunnypilot'
     steps:
       - uses: actions/checkout@v6
