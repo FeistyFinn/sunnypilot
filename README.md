@@ -28,7 +28,7 @@ subtle one on the highway, with no gain tables to maintain.
 
 ## ✅ Requirements
 
-- A **comma 4** (the primary development device) or a comma 3X, running **AGNOS 20.6** (the version this build pins; an older device prompts to update before it will start).
+- A **comma 4** (the primary development device) or a comma 3X, running **AGNOS 20.8-sunnypilot.1** (sunnypilot's own AGNOS build — the version this build pins in `launch_env.sh`; a device on any other version, older or comma's stock 20.8, prompts to update before it will start).
 - An **angle-control Tesla** (Model 3 / Model Y). The feature is Tesla-only and no-ops on other brands.
 
 ## 🚀 Enabling it
