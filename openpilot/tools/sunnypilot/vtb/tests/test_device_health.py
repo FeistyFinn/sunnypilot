@@ -9,9 +9,14 @@ the 3X, 100 C on the comma 4), worst-case stats are never pooled across device t
 ambient (intake) sensor is reported, and route dates prefer the first GPS fix over a possibly-unset
 device clock.
 """
+import contextlib
+import io
 import os
 import pathlib
 import tempfile
+from unittest import mock
+
+import numpy as np
 
 from openpilot.cereal import messaging
 from openpilot.common.test import OpenpilotTestCase
@@ -101,3 +106,105 @@ class TestDeviceHealth(OpenpilotTestCase):
     assert "100 °C ok→overheated edge" in note
     assert "96 °C ok→overheated edge" in note
     assert "(clock?)" in note
+
+
+LINK_LOST_RAW = 26   # the fork's bigModelLinkLost ordinal, set by number so the log builds on any tree's schema
+
+
+def _perf_segment(tmp_path, name, log_name="rlog.zst") -> str:
+  """20 s of a drive: 8-core deviceState at 2 Hz (core 7 at 20..58 %), driverStateV2 at 20 Hz with one 3-frame hole,
+  modelV2 at 20 Hz handing over small -> big at 10 s, modeldLagging once and the big model's link lost once."""
+  init = messaging.new_message("initData")
+  init.logMonoTime = 0
+  init.initData.deviceType = "mici"
+  msgs = [init]
+  for i in range(40):
+    m = messaging.new_message("deviceState")
+    m.logMonoTime = int((i + 1) * 0.5e9)
+    m.deviceState.started = True
+    m.deviceState.maxTempC = 60.0
+    m.deviceState.cpuUsagePercent = [10, 10, 10, 10, 10, 10, 10, 20 + i]
+    msgs.append(m)
+  for i in range(400):
+    if i in (100, 101, 102):                       # a 200 ms hole in driver monitoring
+      continue
+    m = messaging.new_message("driverStateV2")
+    m.logMonoTime = int(i * 0.05e9) + 1
+    msgs.append(m)
+  for i in range(400):
+    m = messaging.new_message("modelV2")
+    m.logMonoTime = int(i * 0.05e9) + 2
+    big = i >= 200
+    m.modelV2.big = big
+    m.modelV2.modelExecutionTime = 0.045 if big else 0.020
+    m.modelV2.frameDropPerc = 1.0 if i == 300 else 0.0
+    msgs.append(m)
+  for sec, names in ((1.0, []), (2.0, ["modeldLagging"]), (3.0, [])):
+    m = messaging.new_message("onroadEvents", len(names))
+    for j, n in enumerate(names):
+      m.onroadEvents[j].name = n
+    m.logMonoTime = int(sec * 1e9)
+    msgs.append(m)
+  for sec, raws in ((1.0, []), (15.0, [LINK_LOST_RAW]), (16.0, [LINK_LOST_RAW]), (17.0, [])):
+    m = messaging.new_message("onroadEventsSP")
+    evs = m.onroadEventsSP.init("events", len(raws))
+    for j, r in enumerate(raws):
+      evs[j].name = r
+    m.logMonoTime = int(sec * 1e9)
+    msgs.append(m)
+  seg = os.path.join(str(tmp_path), f"{name}--0")
+  os.makedirs(seg, exist_ok=True)
+  path = os.path.join(seg, log_name)
+  save_log(path, [m.as_reader() for m in msgs])
+  return path
+
+
+class TestDeviceHealthPerformance(OpenpilotTestCase):
+  def test_cache_schema_3_keeps_the_new_series(self, tmp_path):
+    rlog = _perf_segment(tmp_path, "vtbhlt04--0123456789")
+    dh._worker(rlog)
+    arrays, events, _, ident = dh._load_seg_cache(rlog)
+    self.assertEqual(arrays["cpu_cores"].shape, (40, dh.N_CORES))
+    self.assertEqual(int(arrays["model_big"].sum()), 200)
+    self.assertEqual(len(arrays["dm_t"]), 397)
+    self.assertFalse(ident["qlog"])
+    self.assertEqual(events["bigModelLinkLost"]["edges"], 1)
+
+  def test_route_performance(self, tmp_path):
+    s = _summary(_perf_segment(tmp_path, "vtbhlt05--0123456789"))
+    self.assertAlmostEqual(s["cpu7_p50"], float(np.percentile(np.arange(20, 60), 50)), places=3)
+    self.assertAlmostEqual(s["cpu7_p95"], float(np.percentile(np.arange(20, 60), 95)), places=3)
+    self.assertNotEqual(s["cpu_core_p95"][0], s["cpu7_p95"])
+    self.assertAlmostEqual(s["dm_max_gap_ms"], 200.0, places=1)
+    self.assertAlmostEqual(s["dm_hz"], 396 / 19.95, places=2)
+    self.assertEqual(s["dm_n"], 396)
+    self.assertAlmostEqual(s["big_share"], 0.5)
+    self.assertAlmostEqual(s["model_big_p50_ms"], 45.0, places=3)
+    self.assertAlmostEqual(s["model_small_p99_ms"], 20.0, places=3)
+    self.assertAlmostEqual(s["model_drop_max"], 1.0)
+    self.assertEqual(s["events"]["modeldLagging"]["edges"], 1)
+    self.assertEqual(s["events"]["bigModelLinkLost"], {"edges": 1, "secs": 2.0})
+
+  def test_report_flags_the_dm_gap_and_the_link_loss(self, tmp_path):
+    s = _summary(_perf_segment(tmp_path, "vtbhlt06--0123456789"))
+    with mock.patch.object(dh, "DM_GAP_MAX_MS", 150.0):
+      rep = dh.build_report([s], float("nan"))
+    anomalies = "\n".join(rep["anomalies"])
+    assert "driver monitoring gap 200 ms" in anomalies, anomalies
+    assert "bigModelLinkLost x1" in anomalies, anomalies
+    assert "modeldLagging x1" in anomalies, anomalies
+    self.assertTrue(rep["by_device"]["mici"]["any_big"])
+    note = dh.build_note(rep)
+    assert "## Per-route performance" in note
+    assert "| vtbhlt06--0123456789 | 19.8 | 200 | 40/57 | 50 | 20.0/20.0 | 45.0/45.0 | 0.0/1.0 |" in note, note
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+      dh.print_terminal(rep)
+    assert "core 7 p50/p95" in out.getvalue()
+
+  def test_a_qlog_has_no_dm_cadence(self, tmp_path):
+    s = _summary(_perf_segment(tmp_path, "vtbhlt07--0123456789", log_name="qlog.zst"))
+    self.assertTrue(np.isnan(s["dm_hz"]))
+    self.assertTrue(np.isnan(s["dm_max_gap_ms"]))
+    rep = dh.build_report([s], float("nan"))
+    assert not [a for a in rep["anomalies"] if "driver monitoring" in a]
