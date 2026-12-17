@@ -17,7 +17,8 @@ either, so the decision is made again. modeld_v2 has no hook: a tinygrad bundle 
 
 selfdrived: jetlink's swap events raised once a tick, before the init gate, with MADS counted as in control; their
 settling held as a native big model's load is; and openpilot's state machine and engageable reading the events bridge,
-which carries the big model's link loss to them.
+which carries the big model's link loss to them. openpilot's state machine (selfdrived/state.py, no hook lines) reads
+its events through contains() alone, the one question the bridge answers.
 
 hardwared: JetlinkHardware built once and updated on every deviceState it publishes. manager: jetlinkd, a restarting
 process the adapter names and gates, right after the model manager. launch_chffrplus.sh: the jetlink symlink, and the
@@ -46,6 +47,7 @@ MODELD = OPENPILOT / 'selfdrive' / 'modeld' / 'modeld.py'
 MODELD_HELPERS = OPENPILOT / 'selfdrive' / 'modeld' / 'helpers.py'
 MODELD_V2 = OPENPILOT / 'sunnypilot' / 'modeld_v2' / 'modeld.py'
 SELFDRIVED = OPENPILOT / 'selfdrive' / 'selfdrived' / 'selfdrived.py'
+STATE_MACHINE = OPENPILOT / 'selfdrive' / 'selfdrived' / 'state.py'
 HARDWARED = OPENPILOT / 'system' / 'hardware' / 'hardwared.py'
 PROCESS_CONFIG = OPENPILOT / 'system' / 'manager' / 'process_config.py'
 LAUNCH = ROOT / 'launch_chffrplus.sh'
@@ -333,6 +335,28 @@ class TestSelfdrived(unittest.TestCase):
     self.assertEqual([ast.unparse(a) for a in update.args], ['self.events_state'])
     (engageable,) = assignments(self.tree, 'ss.engageable')
     self.assertEqual(ast.unparse(engageable.value), 'not self.events_state.contains(ET.NO_ENTRY)')
+
+
+class TestOpenpilotStateMachine(unittest.TestCase):
+  """openpilot/selfdrive/selfdrived/state.py: no hook lines, but StateMachine.update gets the events bridge's view, which
+  answers contains() and holds no events of its own. Any other read of it (has, names, len, contains_in_list,
+  create_alerts) would see NO event at all, selfdrived's own immediate and soft disables included, and a sync would
+  merge that upstream change cleanly. Fails that sync, so the bridge is extended to the new read first."""
+
+  def test_update_reads_its_events_through_contains_alone(self):
+    update = method(parse(STATE_MACHINE), 'StateMachine', 'update')
+    self.assertEqual([a.arg for a in update.args.args], ['self', 'events'])
+    self.assertEqual((update.args.vararg, update.args.kwarg, update.args.kwonlyargs, update.args.posonlyargs), (None, None, [], []))
+    contains = calls(update, 'contains', 'events')
+    self.assertGreater(len(contains), 10)
+    for call in contains:
+      with self.subTest(line=call.lineno):
+        self.assertEqual(call.keywords, [])
+        self.assertEqual(len(call.args), 1)
+        self.assertTrue(re.fullmatch(r'ET\.[A-Z_]+', ast.unparse(call.args[0])), ast.unparse(call))
+    receivers = {id(call.func.value) for call in contains if isinstance(call.func, ast.Attribute)}
+    other = [f"line {n.lineno}" for n in ast.walk(update) if isinstance(n, ast.Name) and n.id == 'events' and id(n) not in receivers]
+    self.assertEqual(other, [], "StateMachine.update reads `events` other than through contains(): extend events_bridge to it")
 
 
 # -- hardwared --------------------------------------------------------------------
