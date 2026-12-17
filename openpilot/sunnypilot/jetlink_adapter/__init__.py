@@ -178,9 +178,11 @@ def _custom_model_selected() -> bool:
   manager's own decision (process_config's is_stock_model), off its cached
   runner type: one param read. False on any failure."""
   try:
-    from openpilot.cereal import custom
+    # the package, not `from openpilot.cereal import custom`: cereal binds custom inside a `with`, which jetlink's
+    # check_imports.py (run on this file in CI) cannot see, as it reads a module's top-level names by AST
+    from openpilot import cereal
     from openpilot.sunnypilot.models.helpers import get_active_model_runner
-    return bool(get_active_model_runner() != custom.ModelManagerSP.Runner.stock)
+    return bool(get_active_model_runner() != cereal.custom.ModelManagerSP.Runner.stock)
   except Exception:
     return False
 
