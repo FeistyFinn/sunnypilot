@@ -405,6 +405,24 @@ def read_signals(paths, spec: dict = VTB_SIGNAL_SPEC, use_cache: bool = True) ->
   return out
 
 
+class NotOffroadError(RuntimeError):
+  """A CPU-heavy VTB tool, re-checking while it runs, found the comma no longer confirmed offroad (IsOffroad != 1)."""
+
+
+def on_comma_and_not_offroad() -> bool:
+  """True when running ON a comma device that is not confirmed offroad -- the CPU-heavy VTB tools must then refuse.
+  Uses IsOffroad: upstream removed IsOnroad (#38205), so a guard reading it saw an empty key and could never trip.
+  Fails CLOSED on the device: IsOffroad is cleared at every manager start, so unset (manager down, still building) or
+  an unreadable params store counts as not offroad. Off-device (the Mac) it is always False: the tools run freely."""
+  if not os.path.isfile("/AGNOS"):              # openpilot.common.hardware's own device test, without its imports
+    return False
+  try:
+    from openpilot.common.params import Params
+    return not Params().get_bool("IsOffroad")
+  except Exception:
+    return True
+
+
 def main() -> int:
   """Pre-warm the signals.npz cache for route(s) so a subsequent parallel report run
   (fit_steer_inertia + analyze_shadow) hits the cache instead of each decoding the rlogs."""
@@ -427,21 +445,3 @@ def main() -> int:
 
 if __name__ == "__main__":
   raise SystemExit(main())
-
-
-class NotOffroadError(RuntimeError):
-  """A CPU-heavy VTB tool, re-checking while it runs, found the comma no longer confirmed offroad (IsOffroad != 1)."""
-
-
-def on_comma_and_not_offroad() -> bool:
-  """True when running ON a comma device that is not confirmed offroad -- the CPU-heavy VTB tools must then refuse.
-  Uses IsOffroad: upstream removed IsOnroad (#38205), so a guard reading it saw an empty key and could never trip.
-  Fails CLOSED on the device: IsOffroad is cleared at every manager start, so unset (manager down, still building) or
-  an unreadable params store counts as not offroad. Off-device (the Mac) it is always False: the tools run freely."""
-  if not os.path.isfile("/AGNOS"):              # openpilot.common.hardware's own device test, without its imports
-    return False
-  try:
-    from openpilot.common.params import Params
-    return not Params().get_bool("IsOffroad")
-  except Exception:
-    return True
