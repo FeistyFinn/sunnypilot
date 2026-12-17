@@ -34,7 +34,7 @@ GOOD_PROBE = ("model=comma mici\ndongle=0123456789abcdef\ndisable_updates=1\ndis
               "manager=1\nhostname=host-new\n" +
               "origin=https://example.invalid/fork\nagnos=20.6\n")
 # A made-up guarded param on documentation-only networks (RFC 5737): the guard is generic and names no feature.
-GUARD = {"param": "WidgetMode", "warn": ["2"], "refuse": ["3"], "home_cidr": "198.51.100.0/24", "why": "example clash"}
+GUARD = {"param": "WidgetMode", "warn": ["7"], "refuse": ["9"], "home_cidr": "198.51.100.0/24", "why": "example clash"}
 AWAY_WLAN = "wlan0=203.0.113.7/24\n"
 HOME_WLAN = "wlan0=198.51.100.23/24\n"
 
@@ -289,8 +289,8 @@ class TestDeviceProfile(unittest.TestCase):
       "not a list",
       ["not an object"],
       [dict(GUARD, warn=[], refuse=[])],                                     # guards nothing
-      [dict(GUARD, warn=["2"], refuse=["2"])],                               # ambiguous
-      [dict(GUARD, warn="2")],
+      [dict(GUARD, warn=["7"], refuse=["7"])],                               # ambiguous
+      [dict(GUARD, warn="7")],
       [dict(GUARD, refuse=[True])],
       [dict(GUARD, home_cidr="not-a-network")],
       [dict(GUARD, home_cidr=24)],
@@ -300,8 +300,8 @@ class TestDeviceProfile(unittest.TestCase):
     for guards in bad_guards:
       with self.assertRaises(dp.ProfileError, msg=repr(guards)):
         dp.param_guards(self._guarded(guards))
-    ok = dp.param_guards(self._guarded([{"param": "WidgetMode", "refuse": [3]}]))
-    self.assertEqual(ok, [{"param": "WidgetMode", "warn": (), "refuse": ("3",), "home_cidr": None, "why": ""}])
+    ok = dp.param_guards(self._guarded([{"param": "WidgetMode", "refuse": [9]}]))
+    self.assertEqual(ok, [{"param": "WidgetMode", "warn": (), "refuse": ("9",), "home_cidr": None, "why": ""}])
 
   def test_guard_rest_value_is_clean(self):
     for value in ("1", "0", ""):
@@ -309,22 +309,22 @@ class TestDeviceProfile(unittest.TestCase):
       self.assertEqual((problems, warnings), ([], []), value)
 
   def test_guard_refuse_value_fails_and_guard_fix_downgrades(self):
-    probe = dp.parse_probe(guarded_probe("3"))
+    probe = dp.parse_probe(guarded_probe("9"))
     problems, _ = dp.identity_check(self._guarded(), probe, require_offroad=True)
     self.assertEqual(len(problems), 1)
-    self._has("WidgetMode='3'", problems[0])
+    self._has("WidgetMode='9'", problems[0])
     self._has("--guard-fix WidgetMode", problems[0])
     self._has(GUARD["why"], problems[0])
     problems, warnings = dp.identity_check(self._guarded(), probe, require_offroad=True, guard_fix=["WidgetMode"])
     self.assertEqual(problems, [])
-    self.assertTrue(any("WidgetMode='3'" in w and "--guard-fix" in w for w in warnings))
+    self.assertTrue(any("WidgetMode='9'" in w and "--guard-fix" in w for w in warnings))
     # --guard-fix downgrades only the named param's guard, never the identity or the offroad check
     other = self._guarded([GUARD, dict(GUARD, param="GadgetMode")])
-    both = dp.parse_probe(guarded_probe("3") + "p.GadgetMode=3\n")
+    both = dp.parse_probe(guarded_probe("9") + "p.GadgetMode=9\n")
     problems, _ = dp.identity_check(other, both, guard_fix=["WidgetMode"])
     self.assertEqual(len(problems), 1)
     self._has("GadgetMode", problems[0])
-    onroad = dp.parse_probe(guarded_probe("3").replace("offroad=1", "offroad=0").replace("comma mici", "comma tizi"))
+    onroad = dp.parse_probe(guarded_probe("9").replace("offroad=1", "offroad=0").replace("comma mici", "comma tizi"))
     problems, _ = dp.identity_check(self._guarded(), onroad, require_offroad=True, guard_fix=["WidgetMode"])
     self.assertTrue(any("OFFROAD" in p for p in problems))
     self.assertTrue(any("model" in p for p in problems))
@@ -332,25 +332,25 @@ class TestDeviceProfile(unittest.TestCase):
     self.assertTrue(any("NoSuchParam" in w for w in warnings))
 
   def test_guard_warn_value_says_clash_now_inside_home_cidr(self):
-    problems, warnings = dp.identity_check(self._guarded(), dp.parse_probe(guarded_probe("2", HOME_WLAN)), require_offroad=True)
+    problems, warnings = dp.identity_check(self._guarded(), dp.parse_probe(guarded_probe("7", HOME_WLAN)), require_offroad=True)
     self.assertEqual(problems, [])
     self.assertEqual(len(warnings), 1)
     self.assertTrue(warnings[0].startswith("CLASH NOW"))
     self._has("198.51.100.23/24", warnings[0])
     for wlan, says in ((AWAY_WLAN, "203.0.113.7/24"), ("wlan0=\n", "without an IPv4 address"), ("", "not probed"),
                        ("wlan0=garbage\n", "unreadable")):
-      problems, warnings = dp.identity_check(self._guarded(), dp.parse_probe(guarded_probe("2", wlan)))
+      problems, warnings = dp.identity_check(self._guarded(), dp.parse_probe(guarded_probe("7", wlan)))
       self.assertEqual(problems, [], wlan)
       self.assertEqual(len(warnings), 1, wlan)
       self.assertNotIn("CLASH NOW", warnings[0])
-      self._has("WidgetMode='2'", warnings[0])
+      self._has("WidgetMode='7'", warnings[0])
       self._has(says, warnings[0])
     # no home_cidr: a plain warning wherever the device is
-    _, warnings = dp.identity_check(self._guarded([dict(GUARD, home_cidr=None)]), dp.parse_probe(guarded_probe("2", HOME_WLAN)))
+    _, warnings = dp.identity_check(self._guarded([dict(GUARD, home_cidr=None)]), dp.parse_probe(guarded_probe("7", HOME_WLAN)))
     self.assertEqual(len(warnings), 1)
     self.assertNotIn("CLASH NOW", warnings[0])
     # a refused value is a refusal even on the home network, never just a CLASH warning
-    problems, _ = dp.identity_check(self._guarded(), dp.parse_probe(guarded_probe("3", HOME_WLAN)))
+    problems, _ = dp.identity_check(self._guarded(), dp.parse_probe(guarded_probe("9", HOME_WLAN)))
     self.assertEqual(len(problems), 1)
 
   def test_unprobed_guard_fails_closed_when_it_refuses(self):
@@ -369,14 +369,14 @@ class TestDeviceProfile(unittest.TestCase):
     rc, out, err = self._cli("check", "new", "--offroad", stdin=guarded_probe("1"))
     self.assertEqual((rc, err), (0, ""))
     self._has("WidgetMode=1", out)
-    rc, _, err = self._cli("check", "new", "--offroad", stdin=guarded_probe("3"))
+    rc, _, err = self._cli("check", "new", "--offroad", stdin=guarded_probe("9"))
     self.assertEqual(rc, 1)
     self._has("refusing", err)
-    rc, out, err = self._cli("check", "new", "--offroad", "--guard-fix", "WidgetMode", stdin=guarded_probe("3"))
+    rc, out, err = self._cli("check", "new", "--offroad", "--guard-fix", "WidgetMode", stdin=guarded_probe("9"))
     self.assertEqual(rc, 0)
-    self._has("WidgetMode=3", out)
+    self._has("WidgetMode=9", out)
     self._has("warn:", err)
-    rc, _, err = self._cli("check", "new", "--guard-fix", "WidgetMode", "--offroad", stdin=guarded_probe("2", HOME_WLAN))
+    rc, _, err = self._cli("check", "new", "--guard-fix", "WidgetMode", "--offroad", stdin=guarded_probe("7", HOME_WLAN))
     self.assertEqual(rc, 0)
     self._has("CLASH NOW", err)
     rc, _, _ = self._cli("check", "new", "--offroad", stdin=GOOD_PROBE)    # probe without the guarded param
