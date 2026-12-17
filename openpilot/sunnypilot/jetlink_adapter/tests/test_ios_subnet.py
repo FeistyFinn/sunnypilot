@@ -7,7 +7,8 @@ See the LICENSE.md file in the root directory for more details.
 The iOS device link's network, as the adapter works it out (ios_subnet()), pinned to what jetlink's root script
 really puts on the comma's USB port. hardwared and the jetlink panel refuse the iOS device link while the comma's Wi-Fi
 is on this network, so a jetlink bump that moves the address or the prefix must fail here. No build: the standard
-library, jetlink and the adapter module only.
+library, jetlink and the adapter module only. Also no_address(), which keeps that network's addresses (any IPv4 address)
+out of what the UI and sunnylink show.
 """
 import ipaddress
 import re
@@ -64,6 +65,21 @@ class TestTheIosSubnet(unittest.TestCase):
     with mock.patch.dict(sys.modules, {'jetlink.transport.tcp': None}):
       self.assertIsNone(jetlink_adapter.ios_subnet())
     self.assertIsNotNone(jetlink_adapter.ios_subnet())
+
+
+class TestNoAddress(unittest.TestCase):
+  """no_address(): what the UI and sunnylink show of the link, without the address the iOS device link names its peer
+  by."""
+
+  def test_an_address_goes(self):
+    subnet = jetlink_adapter.ios_subnet()
+    assert subnet is not None
+    peer = str(subnet.network_address + 50)
+    for text, expected in ((f"iOS over USB ({peer})", "iOS over USB"), (f"from {peer}:5599.", "from the host."),
+                           (f"at {peer}, then", "at the host, then"), (f"{OUTSIDE} and {peer}", "the host and the host"),
+                           ("Big Model (v2)", "Big Model (v2)"), ("no address here", "no address here"), ("", "")):
+      with self.subTest(text=text):
+        self.assertEqual(jetlink_adapter.no_address(text), expected)
 
 
 if __name__ == '__main__':

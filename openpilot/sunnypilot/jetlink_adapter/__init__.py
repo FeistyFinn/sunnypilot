@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import functools
 import os
+import re
 import threading
 from collections import namedtuple
 from pathlib import Path
@@ -170,6 +171,20 @@ def ios_subnet() -> IPv4Network | IPv6Network | None:
     return ipaddress.ip_network(f'{CABLE_ADDRESS}/{IOS_PREFIX}', strict=False)
   except ValueError:
     return None
+
+
+# an IPv4 address and any port. No boundaries: a version string taken for an address loses a little text, an address
+# missed would be shown
+_IPV4 = re.compile(r'\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?')
+_PARENS = re.compile(r'\s*\([^()]*\)')
+
+
+def no_address(text: str) -> str:
+  """`text` without an IPv4 address, for what the UI and sunnylink show of the link: the iOS device link names its peer
+  by IP. A parenthesized one goes with its parentheses ('iOS over USB (<peer>)' reads 'iOS over USB'), any other
+  becomes 'the host'."""
+  text = _PARENS.sub(lambda m: '' if _IPV4.search(m.group()) else m.group(), text)
+  return _IPV4.sub('the host', text)
 
 
 def _custom_model_selected() -> bool:
