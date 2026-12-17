@@ -419,6 +419,10 @@ class TestBigModelProvenance(OpenpilotTestCase):
     line = json.loads([ln for ln in out.getvalue().splitlines() if ln.startswith("{")][0])
     self.assertEqual(line["big_model"]["frames"], 2)
     self.assertEqual(line["schema"], 4)
+    self.assertEqual([e["event"] for e in line["big_model_events"]], ["big_model_on", "big_model_link_lost", "big_model_off"])
+    self.assertEqual(line["big_model_events_more"], 0)
+    evs, more = transcribe_events.route_big_model_events(str(tmp_path), limit=1)
+    self.assertEqual((len(evs), more), (1, 2))
 
   def test_a_schema_3_sidecar_is_redone(self, tmp_path):
     seg = _write_seg(tmp_path, 0, [_cs(0.01)])

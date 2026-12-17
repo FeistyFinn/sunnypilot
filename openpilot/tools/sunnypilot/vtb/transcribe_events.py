@@ -517,6 +517,31 @@ def route_meta(route: str, device: str | None = None) -> dict:
   return {k: meta.get(k) for k in ("schema", "route", "device", "provenance", "mads_monitor", "big_model")}
 
 
+BIG_MODEL_EVENTS = ("big_model_",)   # the record prefixes route_big_model_events lists (edges, onsets, ends)
+
+
+def route_big_model_events(route: str, device: str | None = None, limit: int = 200) -> tuple[list[dict], int]:
+  """The route's big-model records from its written sidecars, in order: (the first `limit`, how many more)."""
+  out: list[dict] = []
+  more = 0
+  for rlog in resolve_replay(route, device) or []:
+    try:
+      with open(_events_path(_seg_dir(rlog))) as f:
+        for line in f:
+          if '"big_model_' not in line:
+            continue
+          ev = json.loads(line)
+          if not str(ev.get("event", "")).startswith(BIG_MODEL_EVENTS):
+            continue
+          if len(out) < limit:
+            out.append(ev)
+          else:
+            more += 1
+    except (OSError, ValueError):
+      continue
+  return out, more
+
+
 def local_routes(device: str | None = None) -> list[str]:
   return logio.list_local_routes(device=device)
 
@@ -528,7 +553,8 @@ def main(argv: list[str] | None = None) -> int:
   ap.add_argument("--force", action="store_true", help="re-transcribe even if the sidecar is up-to-date")
   ap.add_argument("--device", default=None, help="device profile whose log root to use (default: every profile root)")
   ap.add_argument("--json", action="store_true",
-                  help="after each route, also print one JSON line: its sidecar's route-level meta (incl. big_model)")
+                  help="after each route, also print one JSON line: its sidecar's route-level meta (incl. big_model) " +
+                       "and its big_model_* records (the first 200)")
   args = ap.parse_args(argv)
 
   # SAFETY: this decodes every segment (CPU-heavy). Never let it run on a MOVING comma -> commIssue.
@@ -579,7 +605,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  WARNING: {r['warning']}", flush=True)
       n_done += 1
     if args.json:
-      print(json.dumps({"route": route, **route_meta(route, args.device)}, separators=(",", ":")), flush=True)
+      evs, more = route_big_model_events(route, args.device)
+      print(json.dumps({"route": route, **route_meta(route, args.device), "big_model_events": evs,
+                        "big_model_events_more": more}, separators=(",", ":")), flush=True)
   print(f"\ndone: {n_done} transcribed, {n_skip} up-to-date, {n_err} skipped", flush=True)
   return 0
 
