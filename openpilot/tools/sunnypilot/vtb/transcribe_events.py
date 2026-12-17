@@ -61,8 +61,9 @@ Provenance: each events.meta.json also records the route's device + software (in
 dongleId / gitRemote / gitBranch, and which sunnypilot services were logged -- logio.route_provenance)
 plus `mads_monitor`: False when the MADS services were never all alive. A stock-openpilot route
 therefore reads as "NO DATA", never as a clean MADS run with zero storms. `big_model` (route-level, schema 4) counts
-the route's big-model frames, edges, loading / failed / link-lost onsets and its logMessage lines that mention jetlink:
-a zero block means no big model ran on the route.
+the route's big-model frames, edges, hand-backs (`off`, of which `off_in_control` / `off_engaged` -- exact, unlike the
+capped --json record list), loading / failed / link-lost onsets and its logMessage lines that mention jetlink: a zero
+block means no big model ran on the route.
 
 Usage (OFFLINE, on the Mac -- never on a moving comma; on a comma it refuses unless IsOffroad == 1 and re-checks
 before every segment, stopping the run once the comma leaves offroad):
@@ -241,7 +242,9 @@ def transcribe_route(route: str, force: bool = False, device: str | None = None,
   watch_since: dict[str, tuple[float, int]] = {}   # sidecar name -> its onset (t, mono), while held
   prev_sp_raw: tuple[int, ...] | None = None
   prev_alert = ""
-  big_tot = {"model_frames": 0, "frames": 0, "edges": 0, "loading": 0, "failed": 0, "link_lost": 0, "jetlink_log_lines": 0}
+  # route-level and exact: the --json record list is capped, so the hand-back counts a report relies on live here
+  big_tot = {"model_frames": 0, "frames": 0, "edges": 0, "off": 0, "off_in_control": 0, "off_engaged": 0,
+             "loading": 0, "failed": 0, "link_lost": 0, "jetlink_log_lines": 0}
 
   def control_fields() -> dict:
     return {"engaged": sd_enabled or mads_active, "in_control": sd_enabled or mads_enabled, "mads": mads_state,
@@ -403,9 +406,14 @@ def transcribe_route(route: str, force: bool = False, device: str | None = None,
         (ms_big if big else ms_small).append(ms)
         drop.append(float(mv.frameDropPerc))
         if prev_big is not None and big != prev_big:
+          ctl = control_fields()
           events.append({"event": "big_model_on" if big else "big_model_off", "t": round(t, 3), "mono": mono,
-                         **control_fields(), "exec_ms": round(ms, 1), "drop_perc": round(float(mv.frameDropPerc), 2)})
+                         **ctl, "exec_ms": round(ms, 1), "drop_perc": round(float(mv.frameDropPerc), 2)})
           big_tot["edges"] += 1
+          if not big:                           # a hand-back: in control, it soft-disables openpilot or MADS
+            big_tot["off"] += 1
+            big_tot["off_in_control"] += int(ctl["in_control"])
+            big_tot["off_engaged"] += int(ctl["engaged"])
         prev_big = big
       elif w == "driverStateV2":
         dm_mono.append(mono)
@@ -553,8 +561,8 @@ def main(argv: list[str] | None = None) -> int:
   ap.add_argument("--force", action="store_true", help="re-transcribe even if the sidecar is up-to-date")
   ap.add_argument("--device", default=None, help="device profile whose log root to use (default: every profile root)")
   ap.add_argument("--json", action="store_true",
-                  help="after each route, also print one JSON line: its sidecar's route-level meta (incl. big_model) " +
-                       "and its big_model_* records (the first 200)")
+                  help="after each route, also print one JSON line: its sidecar's route-level meta (incl. big_model, " +
+                       "whose counts are exact) and its big_model_* records (the first 200; big_model_events_more = the rest)")
   args = ap.parse_args(argv)
 
   # SAFETY: this decodes every segment (CPU-heavy). Never let it run on a MOVING comma -> commIssue.
@@ -599,6 +607,7 @@ def main(argv: list[str] | None = None) -> int:
       bm = r["big_model"]
       if bm["frames"] or bm["edges"] or bm["link_lost"] or bm["jetlink_log_lines"]:
         line += (f"  [big model: {bm['frames']}/{bm['model_frames']} frames, {bm['edges']} edges, " +
+                 f"{bm['off']} hand-backs ({bm['off_in_control']} in control), " +
                  f"{bm['link_lost']} link-lost, {bm['jetlink_log_lines']} jetlink log lines]")
       print(line, flush=True)
       if r.get("warning"):

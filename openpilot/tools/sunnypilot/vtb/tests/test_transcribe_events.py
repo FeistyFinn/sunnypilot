@@ -409,8 +409,9 @@ class TestBigModelProvenance(OpenpilotTestCase):
     with open(os.path.join(seg0, "events.meta.json")) as f:
       meta = json.load(f)
     self.assertEqual(meta["schema"], 4)
-    self.assertEqual(meta["big_model"], {"model_frames": 4, "frames": 2, "edges": 2, "loading": 0, "failed": 0,
-                                         "link_lost": 1, "jetlink_log_lines": 1})
+    self.assertEqual(meta["big_model"], {"model_frames": 4, "frames": 2, "edges": 2, "off": 1, "off_in_control": 0,
+                                         "off_engaged": 0, "loading": 0, "failed": 0, "link_lost": 1,
+                                         "jetlink_log_lines": 1})
     out = io.StringIO()
     with mock.patch.object(logio, "on_comma_and_not_offroad", return_value=False), \
          mock.patch.object(transcribe_events.os, "nice"), contextlib.redirect_stdout(out):
@@ -423,6 +424,28 @@ class TestBigModelProvenance(OpenpilotTestCase):
     self.assertEqual(line["big_model_events_more"], 0)
     evs, more = transcribe_events.route_big_model_events(str(tmp_path), limit=1)
     self.assertEqual((len(evs), more), (1, 2))
+
+  def test_hand_back_counts_stay_exact_past_the_record_cap(self, tmp_path):
+    # a flaky link: every cycle writes several big_model_* records, so the --json list caps long before the cycles end
+    msgs = [_cs(0.0, vego=20.0), _mads(0.001, True, True, "enabled")]
+    for i in range(40):
+      t0 = 1.0 + i
+      msgs += [_model(t0, True), _model(t0 + 0.05, True)]
+      if i % 2:
+        msgs += [_mads(t0 + 0.1, True, False, "paused"), _model(t0 + 0.15, False), _mads(t0 + 0.2, True, True, "enabled")]
+      elif i % 4 == 0:
+        msgs += [_mads(t0 + 0.1, False, False, "disabled"), _model(t0 + 0.15, False), _mads(t0 + 0.2, True, True, "enabled")]
+      else:
+        msgs += [_model(t0 + 0.15, False)]
+    seg = _write_seg(tmp_path, 0, msgs)
+    transcribe_events.transcribe_route(seg)
+    bm = transcribe_events.route_meta(seg)["big_model"]
+    self.assertEqual((bm["edges"], bm["off"]), (80, 40))
+    self.assertEqual(bm["off_in_control"], 30)      # 20 paused (in control, not steering) + 10 engaged
+    self.assertEqual(bm["off_engaged"], 10)
+    evs, more = transcribe_events.route_big_model_events(seg, limit=50)
+    self.assertEqual((len(evs), more), (50, 30))
+    self.assertLess(sum(e["event"] == "big_model_off" and e["in_control"] for e in evs), bm["off_in_control"])
 
   def test_a_schema_3_sidecar_is_redone(self, tmp_path):
     seg = _write_seg(tmp_path, 0, [_cs(0.01)])
