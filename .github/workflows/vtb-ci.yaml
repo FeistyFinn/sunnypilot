@@ -92,6 +92,10 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0 (Node24)
         with:
           submodules: true
+      # jetlink is imported as `jetlink` through this gitignored root symlink, which launch_chffrplus.sh makes on the
+      # device: the same import path here, so the jetlink suites test the pinned submodule (they assert so).
+      - name: Link the jetlink package
+        run: ln -sfn jetlink_repo/jetlink jetlink
       - name: Getting LFS files
         uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4.0.0 (Node24)
         with:
@@ -263,3 +267,93 @@ jobs:
         run: |
           source .venv/bin/activate
           tests/misra/test_misra.sh
+
+  jetlink_seam:
+    name: jetlink seam
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # Where jetlink (the jetlink_repo submodule, the big model on a USB-attached host) meets this fork, with no scons
+    # build, so it runs on EVERY push, private ones included (about a billed minute): the pin, jetlink's own fork kit
+    # read against this tree, and the build-less suites. The jetlink suites that need the build run in unit_tests.
+    steps:
+      - uses: actions/checkout@v6
+      # only the two submodules this job reads: jetlink_repo (the pin, the kit, the package) and opendbc_repo
+      # (car.capnp, which check_paths.py reads for CarControl's fields)
+      - name: Check out jetlink_repo and opendbc_repo
+        run: git submodule update --init --depth 1 jetlink_repo opendbc_repo
+      - name: Link the jetlink package (as launch_chffrplus.sh does on the device)
+        run: ln -sfn jetlink_repo/jetlink jetlink
+      # The gitlink must be a stable release (vX.Y.Z, no prerelease suffix) of zoompilot/jetlink, on its main: never
+      # the edge tag a push to main moves, nor a bare main commit. A release that changes what a fork's adapter sees
+      # ends its CHANGELOG section with a **Forks** group; the one in force at the pin goes to the step summary.
+      - name: jetlink pin is a stable release on jetlink main
+        env:
+          JETLINK: https://github.com/zoompilot/jetlink.git
+        run: |
+          set -euo pipefail
+          url="$(git config -f .gitmodules --get submodule.jetlink.url)"
+          [ "$url" = "$JETLINK" ] || { echo "::error::.gitmodules points jetlink_repo at $url, not $JETLINK"; exit 1; }
+          pin="$(git ls-tree HEAD jetlink_repo | awk '$2 == "commit" { print $3 }')"
+          [ -n "$pin" ] || { echo "::error::HEAD has no jetlink_repo gitlink"; exit 1; }
+          [ "$(git -C jetlink_repo rev-parse HEAD)" = "$pin" ] || { echo "::error::jetlink_repo is not checked out at its gitlink $pin"; exit 1; }
+          # each tag's commit: an annotated tag's peeled line (^{}) over its own, which names the tag object
+          tags="$(git ls-remote --tags "$JETLINK" | awk '
+            { ref = $2; sub(/^refs\/tags\//, "", ref)
+              if (ref ~ /\^\{\}$/) { sub(/\^\{\}$/, "", ref); peeled[ref] = $1 } else { own[ref] = $1 } }
+            END { for (t in own) print ((t in peeled) ? peeled[t] : own[t]), t }')"
+          [ -n "$tags" ] || { echo "::error::git ls-remote listed no jetlink tags"; exit 1; }
+          tag="$(printf '%s\n' "$tags" | awk -v pin="$pin" '$1 == pin && $2 ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/ { print $2 }' | sort -V | tail -n 1)"
+          if [ -z "$tag" ]; then
+            at="$(printf '%s\n' "$tags" | awk -v pin="$pin" '$1 == pin { printf "%s%s", sep, $2; sep = " " }')"
+            echo "::error::jetlink_repo is pinned at $pin, which no stable vX.Y.Z tag names (tags there: ${at:-none}): pin a release, never edge, a prerelease or a bare commit"
+            exit 1
+          fi
+          git -C jetlink_repo fetch --quiet --no-tags --filter=tree:0 origin +refs/heads/main:refs/remotes/origin/main
+          git -C jetlink_repo merge-base --is-ancestor "$pin" refs/remotes/origin/main || { echo "::error::$tag ($pin) is not on jetlink's main"; exit 1; }
+          echo "jetlink_repo = $pin = $tag, a release on jetlink main"
+          TAG="$tag" PIN="$pin" python3 -I - >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          import os
+          import re
+          import sys
+          sys.path.insert(0, 'jetlink_repo/scripts')
+          from changelog import sections  # jetlink's own CHANGELOG parser (the release notes' source)
+
+          tag, pin = os.environ['TAG'], os.environ['PIN']
+          print(f'### jetlink pin\n\n`jetlink_repo` = `{pin[:12]}` = **{tag}**, a stable release on jetlink main.')
+          releases = sections(open('jetlink_repo/CHANGELOG.md', encoding='utf-8').read())
+          start = next((i for i, (name, _) in enumerate(releases) if name == tag), None)
+          if start is None:
+            print(f'\n{tag} has no CHANGELOG section.')
+            sys.exit(0)
+          for name, body in releases[start:]:
+            _, *forks = re.split(r'^\*\*Forks\*\*\s*$', body, maxsplit=1, flags=re.MULTILINE)
+            if forks:
+              intro = '' if name == tag else f'{tag} has none; the fork contract is the one {name} set:\n\n'
+              print(f'\n#### Forks\n\n{intro}{forks[0].strip()}')
+              break
+          else:
+            print(f'\nNo release up to {tag} has a **Forks** group.')
+          EOF
+      - name: jetlink fork kit (check_paths, check_imports on our adapter)
+        timeout-minutes: 2
+        run: |
+          python3 -I jetlink_repo/scripts/upstream/check_paths.py .
+          python3 -I jetlink_repo/scripts/upstream/check_imports.py . openpilot/sunnypilot/jetlink_adapter/__init__.py
+      - name: Install uv
+        uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39 # v8.2.0 (Node24)
+      # The suites that need no build, in a bare venv (the lockfile's numpy, nothing else): the seam (jetlink's
+      # check_seam plus our hook lines in modeld, selfdrived, hardwared, manager and launch), the fallback, and the iOS
+      # link subnet pinned to jetlink's root script. Each must run tests and skip none: a module that loads no TestCase
+      # passes unittest silently.
+      - name: Build-less jetlink suites (seam, fallback, iOS subnet)
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          numpy="$(python3 -I -c "import tomllib; print(next(p['version'] for p in tomllib.load(open('uv.lock', 'rb'))['package'] if p['name'] == 'numpy'))")"
+          uv venv "$RUNNER_TEMP/jl"
+          uv pip install --python "$RUNNER_TEMP/jl/bin/python" "numpy==$numpy"
+          for suite in test_seam test_fallback test_ios_subnet; do
+            "$RUNNER_TEMP/jl/bin/python" -W error -m unittest -v "openpilot.sunnypilot.jetlink_adapter.tests.$suite" 2>&1 | tee "$RUNNER_TEMP/$suite.log"
+            grep -qE '^Ran [1-9][0-9]* tests? in ' "$RUNNER_TEMP/$suite.log" || { echo "::error::$suite ran no tests"; exit 1; }
+            if grep -q 'skipped=' "$RUNNER_TEMP/$suite.log"; then echo "::error::$suite skipped tests"; exit 1; fi
+          done
