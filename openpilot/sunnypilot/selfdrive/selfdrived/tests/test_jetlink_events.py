@@ -18,6 +18,7 @@ from unittest import mock
 import openpilot.cereal.messaging as messaging
 from opendbc.car.structs import car
 from openpilot.cereal import custom, log
+from openpilot.common.parameterized import parameterized
 from openpilot.common.realtime import DT_CTRL
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.selfdrive.selfdrived.events import ET, Events
@@ -194,6 +195,29 @@ class TestNothingSwitching(JetlinkEventsTestCase):
     self.assertEqual(self.run_for(10 * SECOND, big=True, state='none', in_control=True), [set()] * (10 * SECOND))
     self.assertEqual(self.run_for(10 * SECOND, state='none', in_control=True), [set()] * (10 * SECOND))
     self.assertFalse(self.jl.running)
+
+
+class TestAStaleTick(JetlinkEventsTestCase):
+  """A tick whose modelV2 is unseen, dead or invalid is not fresh: jetlink holds the state it last read fresh."""
+
+  def stale(self, flag: str, stale: bool) -> None:
+    getattr(self.sm, flag)['modelV2'] = not stale
+
+  @parameterized.expand(['seen', 'alive', 'valid'])
+  def test_a_stale_ready_neither_offers_nor_rearms_the_offer(self, flag):
+    # ready while in control, but stale: no offer, and nothing raised
+    self.stale(flag, True)
+    self.assertEqual(self.run_for(10 * SECOND, state='ready', in_control=True), [set()] * (10 * SECOND))
+    self.assertEqual(self.logged('jetlink_offer'), [])
+    # offered once fresh; a stale tick that is not ready does not end that readiness, so ready again offers nothing new
+    self.stale(flag, False)
+    self.assertEqual(self.run_for(SECOND, state='ready', in_control=True), [set()] * SECOND)
+    self.assertEqual(len(self.logged('jetlink_offer')), 1)
+    self.stale(flag, True)
+    self.run_for(SECOND, state='joining', in_control=True)
+    self.stale(flag, False)
+    self.assertEqual(self.run_for(10 * SECOND, state='ready', in_control=True), [set()] * (10 * SECOND))
+    self.assertEqual(len(self.logged('jetlink_offer')), 1)
 
 
 class TestWithoutAUsableJetlink(unittest.TestCase):
