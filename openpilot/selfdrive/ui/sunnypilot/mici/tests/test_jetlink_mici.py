@@ -35,6 +35,7 @@ from openpilot.selfdrive.ui.sunnypilot.mici.layouts.jetlink import (LINK_LABELS,
 from openpilot.selfdrive.ui.ui_state import ChestnutState, ui_state
 from openpilot.sunnypilot import jetlink_adapter
 from openpilot.system.ui.lib.application import MousePos, gui_app
+from openpilot.system.ui.widgets.scroller import NavScroller
 
 _SIGNALS = (signal.SIGINT, signal.SIGTERM)
 MICI = jetlink_adapter.SUPPORTED_MODEL
@@ -153,6 +154,47 @@ class TestPicker(JetlinkMiciTestCase):
     self.panel.show_event()
     self.panel.sync_status()
     self.assertEqual(self.panel._link_btn.value, "iOS device")
+
+  def checked(self) -> list[int]:
+    return [k for k, opt in self.picker.options.items() if opt._checked]
+
+  def test_a_change_underneath_the_open_panel_shows_once_the_cache_sees_it(self):
+    self.params.put(LINK_PARAM, IOS, block=True)
+    self.cache.snapshot = Snapshot(link=IOS)
+    self.panel.show_event()
+    self.panel.sync_status()
+    self.assertEqual((self.picker.selected, self.panel._link_btn.value), (IOS, "iOS device"))
+    self.params.put(LINK_PARAM, USB, block=True)  # hardwared's revert, with the panel open
+    with mock.patch.object(jetlink, 'read_link_choice', wraps=jetlink.read_link_choice) as reads:
+      for _ in range(3):  # frames before the cache's next read: no param read, nothing moves
+        self.panel.sync_status()
+      self.assertEqual((reads.call_count, self.picker.selected), (0, IOS))
+      self.cache.snapshot = Snapshot(link=USB)
+      for _ in range(3):  # the cache saw it: one read, then none per frame
+        self.panel.sync_status()
+      self.assertEqual(reads.call_count, 1)
+      self.cache.snapshot = Snapshot(link=USB, phase='preparing')  # a new snapshot, the same setting: no read
+      self.panel.sync_status()
+      self.assertEqual(reads.call_count, 1)
+    self.assertEqual((self.picker.selected, self.panel._link_btn.value, self.checked()), (USB, "usb", [USB]))
+
+  def test_the_open_picker_follows_too(self):
+    self.picker.follow(OFF)
+    self.params.put(LINK_PARAM, USB, block=True)  # an ssh write while the picker itself is on screen
+    self.cache.snapshot = Snapshot(link=USB)
+    with mock.patch.object(NavScroller, '_update_state'):  # the scroller's own (scroll and zoom) state
+      self.picker._update_state()
+    self.assertEqual((self.picker.selected, self.checked()), (USB, [USB]))
+
+  def test_a_tap_the_cache_has_not_seen_is_never_undone(self):
+    self.cache.snapshot = Snapshot(link=OFF)
+    self.panel.sync_status()
+    self.tap(self.picker.options[USB])
+    self.panel.sync_status()  # the cache still has the setting off
+    self.assertEqual((self.link(), self.picker.selected, self.panel._link_btn.value), (USB, USB, "usb"))
+    self.cache.snapshot = Snapshot(link=USB)
+    self.panel.sync_status()
+    self.assertEqual((self.picker.selected, self.checked()), (USB, [USB]))
 
 
 class TestIosDeviceLink(JetlinkMiciTestCase):
