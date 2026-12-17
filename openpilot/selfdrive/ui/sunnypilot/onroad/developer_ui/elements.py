@@ -380,7 +380,8 @@ class VtbInertiaJElement:
 
 
 class VtbFitCoverageElement:
-  """Live fit-readiness meter: accumulated qualifying samples toward the offline fit's 200-sample gate.
+  """Live fit-readiness meter: accumulated qualifying samples toward its 200-sample "ready" floor (a floor, not a fit
+  gate: the offline fit_steer_inertia estimator has none and labels its result DATA-INFORMED or PRIOR-DOMINATED).
 
   Counts by accumulated qualifying *time* (x100 -> equivalent 100 Hz samples) rather than UI frames,
   since the UI renders below 100 Hz. Color encodes an FF-health verdict (sign error / saturation /

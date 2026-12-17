@@ -11,8 +11,10 @@ Two analysis monitors:
   --mads     MADS finger-count desync monitor. Mirrors storm_state_dump.py columns + a grant-latency
              timer (an lkas buttonEvent / carControl.latActive rising -> panda controlsAllowedLateral;
              healthy < ~0.1 s) and a LOUD controlsMismatchLateral ("storm") flag.
-  --inertia  VTB inertia-comp fit-readiness monitor. Mirrors the on-device DevUI FIT meter (qualifying
-             hands-off high-alpha samples toward the 200-sample offline-fit gate) + live |alphaFilt| peak.
+  --inertia  VTB inertia-comp fit-readiness monitor. Mirrors the on-device FIT meter (qualifying hands-off
+             high-alpha samples toward its 200-sample "ready" floor -- the meter's floor, not a fit gate: the
+             offline fit_steer_inertia estimator has no sample-count gate and labels its result DATA-INFORMED or
+             PRIOR-DOMINATED) + live |alphaFilt| peak.
   --both     both monitors; lines tagged MADS / INRT.
 
 Two run modes:
