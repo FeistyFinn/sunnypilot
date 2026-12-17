@@ -21,6 +21,8 @@ bin/
 /rednose
 /teleoprtc
 /tinygrad
+# VTB: jetlink has no editable install, so its symlink is the import path on PC and CI too
+/jetlink
 
 *.mp4
 *.dylib
