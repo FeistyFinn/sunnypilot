@@ -10,15 +10,18 @@ Timeline correctness of the events.jsonl sidecars (transcribe_events.py), found 
   - under MADS, lateral follows selfdriveStateSP.mads.active, so a sidecar that only records selfdriveState.active
     edges misses MADS-only lateral disengages (4 of 6 on that drive, including the only steering-torque disengage).
 """
+import contextlib
+import io
 import json
 import os
 import pathlib
 import tempfile
+from unittest import mock
 
 from openpilot.cereal import messaging
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.tools.lib.logreader import save_log
-from openpilot.tools.sunnypilot.vtb import transcribe_events
+from openpilot.tools.sunnypilot.vtb import logio, transcribe_events
 
 ROUTE = "vtbtrn01--0123456789"
 
@@ -192,3 +195,46 @@ class TestMadsLateralEdges(OpenpilotTestCase):
     self.assertTrue(dis["brake"])
     self.assertAlmostEqual(dis["steer_nm"], -1.25)
     self.assertAlmostEqual(dis["vego"], 7.5)
+
+
+class TestOffroadRecheck(OpenpilotTestCase):
+  """On a comma the transcriber refuses to start unless IsOffroad == 1; an --all backlog then decodes for minutes, so it
+  re-checks before every segment and stops the whole run (not just the route) once the comma leaves offroad."""
+
+  def _two_segments(self, root):
+    return (_write_seg(root, 0, [_cs(0.01 + i * 0.1) for i in range(9)]),
+            _write_seg(root, 1, [_cs(1.01 + i * 0.1) for i in range(9)]))
+
+  def test_route_stops_before_the_next_segment_and_writes_nothing(self, tmp_path):
+    seg0, seg1 = self._two_segments(tmp_path)
+    not_offroad = mock.Mock(side_effect=[False, True])       # fine before segment 0, not offroad before segment 1
+    with self.assertRaises(logio.NotOffroadError) as cm:
+      transcribe_events.transcribe_route(str(tmp_path), not_offroad=not_offroad)
+    assert os.path.basename(seg1) in str(cm.exception)
+    self.assertEqual(not_offroad.call_count, 2)
+    for seg in (seg0, seg1):                                 # sidecars land only after the whole route
+      self.assertFalse(os.path.exists(os.path.join(seg, "events.jsonl")))
+
+  def test_checks_before_every_segment(self, tmp_path):
+    self._two_segments(tmp_path)
+    not_offroad = mock.Mock(return_value=False)
+    transcribe_events.transcribe_route(str(tmp_path), not_offroad=not_offroad)
+    self.assertEqual(not_offroad.call_count, 2)
+
+  def test_main_stops_the_whole_run_with_status_3(self, tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    seg_a = _write_seg(tmp_path / "a", 0, [_cs(0.01 + i * 0.1) for i in range(9)])
+    seg_b = _write_seg(tmp_path / "b", 0, [_cs(0.01 + i * 0.1) for i in range(9)])
+    # start-up check, route a's segment, then route b's segment finds the comma no longer offroad
+    guard = mock.Mock(side_effect=[False, False, True])
+    out = io.StringIO()
+    with mock.patch.object(logio, "on_comma_and_not_offroad", guard), mock.patch.object(transcribe_events.os, "nice"), \
+         contextlib.redirect_stdout(out):
+      rc = transcribe_events.main(["--routes", str(tmp_path / "a"), str(tmp_path / "b")])
+    self.assertEqual(rc, transcribe_events.EXIT_NOT_OFFROAD)
+    self.assertTrue(os.path.exists(os.path.join(seg_a, "events.jsonl")))
+    self.assertFalse(os.path.exists(os.path.join(seg_b, "events.jsonl")))
+    assert "STOPPED" in out.getvalue()                 # not a per-route SKIP that would carry on
+    assert "SKIP" not in out.getvalue()
+    assert "stopped: 1 transcribed" in out.getvalue()

@@ -406,6 +406,10 @@ if __name__ == "__main__":
   raise SystemExit(main())
 
 
+class NotOffroadError(RuntimeError):
+  """A CPU-heavy VTB tool, re-checking while it runs, found the comma no longer confirmed offroad (IsOffroad != 1)."""
+
+
 def on_comma_and_not_offroad() -> bool:
   """True when running ON a comma device that is not confirmed offroad -- the CPU-heavy VTB tools must then refuse.
   Uses IsOffroad: upstream removed IsOnroad (#38205), so a guard reading it saw an empty key and could never trip.

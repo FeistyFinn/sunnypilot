@@ -43,7 +43,8 @@ dongleId / gitRemote / gitBranch, and which sunnypilot services were logged -- l
 plus `mads_monitor`: False when the MADS services were never all alive. A stock-openpilot route
 therefore reads as "NO DATA", never as a clean MADS run with zero storms.
 
-Usage (OFFLINE, on the Mac -- never on a moving comma):
+Usage (OFFLINE, on the Mac -- never on a moving comma; on a comma it refuses unless IsOffroad == 1 and re-checks
+before every segment, stopping the run once the comma leaves offroad):
   .venv/bin/python openpilot/tools/sunnypilot/vtb/transcribe_events.py --routes ROUTE_ID
   .venv/bin/python openpilot/tools/sunnypilot/vtb/transcribe_events.py --all          # every profile root
   .venv/bin/python openpilot/tools/sunnypilot/vtb/transcribe_events.py --all --device <name>   # one device
@@ -75,6 +76,7 @@ from openpilot.tools.sunnypilot.vtb.mads_events import MadsEventDetector, MADS_S
 from openpilot.tools.sunnypilot.vtb.live_watch import vtb_sample_qualifies, resolve_replay
 from openpilot.tools.sunnypilot.vtb.vtb_constants import DEADZONE_NM, FF_ON_NM, FF_OFF_NM, GUARD_EPS
 
+EXIT_NOT_OFFROAD = 3  # the comma stopped being confirmed offroad mid-run (the rest was NOT transcribed)
 SCHEMA_VERSION = 3   # events.jsonl sidecar schema (independent of logio's signals.npz schema); 2 = + provenance;
                      # 3 = + mads_engage/mads_disengage, segment_summary t from the segment's own first message
 _MADS = set(MADS_SERVICES)
@@ -136,10 +138,13 @@ def _write_sidecar(seg_dir: str, rlog: str, events: list[dict], extra: dict) -> 
   os.replace(mp_tmp, _meta_path(seg_dir))
 
 
-def transcribe_route(route: str, force: bool = False, device: str | None = None) -> dict:
+def transcribe_route(route: str, force: bool = False, device: str | None = None, not_offroad=None) -> dict:
   """Transcribe every segment of one route in a single continuous pass (detector + edge state persist
   across segments, so boundary-spanning storms/sessions aren't double-counted), writing one
-  events.jsonl per segment. Idempotent at the route level: skips iff every segment is already current."""
+  events.jsonl per segment. Idempotent at the route level: skips iff every segment is already current.
+  `not_offroad` (default logio.on_comma_and_not_offroad) is re-checked before each segment's decode: True raises
+  logio.NotOffroadError and writes nothing for this route."""
+  not_offroad = not_offroad or logio.on_comma_and_not_offroad
   paths = resolve_replay(route, device)  # sorted rlog.zst paths (route name, seg dir, or explicit file)
   if not paths:
     raise SystemExit(f"no rlog.zst found for {route}")
@@ -171,6 +176,10 @@ def transcribe_route(route: str, force: bool = False, device: str | None = None)
   tot_events = tot_storms = tot_guard = 0
   for seg_idx, rlog in enumerate(paths):
     sd = _seg_dir(rlog)
+    # The start-up check alone is not enough: an --all backlog decodes for minutes, and the comma may go onroad
+    # meanwhile. Re-check before each segment; the sidecars are written only after the whole route, so none land.
+    if not_offroad():
+      raise logio.NotOffroadError(f"the comma is no longer confirmed offroad (IsOffroad != 1) -- stopped before {os.path.basename(sd)}")
     seg_no = int(os.path.basename(sd).rsplit("--", 1)[1])
     if prev_seg_no is not None and seg_no != prev_seg_no + 1:
       # a missing segment: an edge across the gap would carry the wrong time and driver inputs, so forget edge state
@@ -347,13 +356,13 @@ def local_routes(device: str | None = None) -> list[str]:
   return logio.list_local_routes(device=device)
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
   ap = argparse.ArgumentParser(description="Transcribe per-segment VTB events to events.jsonl sidecars (offline).")
   ap.add_argument("--routes", nargs="*", default=None, help="route names / seg dirs / rlog paths to transcribe")
   ap.add_argument("--all", action="store_true", help="transcribe every local drive (backfill)")
   ap.add_argument("--force", action="store_true", help="re-transcribe even if the sidecar is up-to-date")
   ap.add_argument("--device", default=None, help="device profile whose log root to use (default: every profile root)")
-  args = ap.parse_args()
+  args = ap.parse_args(argv)
 
   # SAFETY: this decodes every segment (CPU-heavy). Never let it run on a MOVING comma -> commIssue.
   if logio.on_comma_and_not_offroad():
@@ -377,6 +386,11 @@ def main() -> int:
   for route in routes:
     try:
       r = transcribe_route(route, force=args.force, device=args.device)
+    except logio.NotOffroadError as e:              # the comma left offroad: stop the whole run, not just this route
+      print(f"{route}: STOPPED -- {e}", flush=True)
+      print(f"\nstopped: {n_done} transcribed, {n_skip} up-to-date, {n_err} skipped; this route and the rest NOT transcribed",
+            flush=True)
+      return EXIT_NOT_OFFROAD
     except (SystemExit, Exception) as e:           # one bad/corrupt route must not abort an --all run
       print(f"{route}: SKIP -- {e}", flush=True)
       n_err += 1
