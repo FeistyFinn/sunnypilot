@@ -164,11 +164,15 @@ def check_silent_zero(root: str, files: list[str]) -> list[str]:
     tree = _parse(root, rel, errors, "silent-zero")
     if tree is None:
       continue
+    # a base-less class that this module subclasses, or a *Mixin, is a mixin: its tests run through the TestCase using it
+    subclassed = {b.id for n in tree.body if isinstance(n, ast.ClassDef) for b in n.bases if isinstance(b, ast.Name)}
     for node in tree.body:
       if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
         errors.append(f"silent-zero: {rel}:{node.lineno} module-level `def {node.name}` loads no test: " +
                       "put it on a unittest.TestCase (or OpenpilotTestCase)")
       elif isinstance(node, ast.ClassDef) and all(isinstance(b, ast.Name) and b.id == "object" for b in node.bases):
+        if node.name in subclassed or node.name.endswith("Mixin"):
+          continue
         tests = _test_methods(node)
         if tests:
           errors.append(f"silent-zero: {rel}:{node.lineno} class {node.name} has no TestCase base, so its " +
