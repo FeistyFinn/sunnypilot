@@ -40,7 +40,16 @@ class StateMachine:
     return bool(self._events.contains(event_type) or self._events_sp.contains(event_type))
 
   def check_contains_in_list(self) -> bool:
-    return bool(self._events.contains_in_list(GEARS_ALLOW_PAUSED) or self._events_sp.contains_in_list(GEARS_ALLOW_PAUSED_SILENT))
+    return bool(self._events.contains_in_list(GEARS_ALLOW_PAUSED) or self._events_sp.contains_in_list(GEARS_ALLOW_PAUSED_SILENT)
+                or self._model_load_is_only_refusal())
+
+  def _model_load_is_only_refusal(self) -> bool:
+    # VTB DIVERGENCE: MADS turned on while a big model loads (jetlink's hold after a swap-in) waits in paused and resumes
+    # when the load ends, instead of being refused. Only when the load is the sole refusal, so the resume never waits on
+    # an unrelated no-entry (calibration, a service) and steers silently long after the press
+    mapping = self._events.get_events_mapping()
+    return (self._events.has(EventName.bigModelLoading) and not self._events_sp.contains(ET.NO_ENTRY) and
+            not any(ET.NO_ENTRY in mapping.get(e, {}) for e in self._events.names if e != EventName.bigModelLoading))
 
   def update(self):
     # soft disable timer and current alert types are from the state machine of openpilot
@@ -88,7 +97,12 @@ class StateMachine:
 
         # PAUSED
         elif self.state == State.paused:
-          if self.check_contains(ET.ENABLE):
+          if self._events_sp.has(EventNameSP.bigModelLinkLost):
+            # VTB DIVERGENCE: a big model link loss ends a paused MADS too (paused counts as in control): it must not
+            # resume by itself after the loss, so nothing steers until the driver engages again. The PERMANENT alert says why
+            self.state = State.disabled
+
+          elif self.check_contains(ET.ENABLE):
             if self.check_contains(ET.NO_ENTRY):
               self.add_current_alert_types(ET.NO_ENTRY)
 
