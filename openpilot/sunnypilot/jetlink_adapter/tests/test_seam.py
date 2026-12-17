@@ -5,8 +5,9 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
 Where jetlink's hook lines meet this fork's processes, read off their source: importing a modeld costs tinygrad and a
-vision stream, reading it costs nothing. No build: the standard library and jetlink's check kit only (plain TestCase,
-no Params, no OpenpilotTestCase), so it runs on every push before any scons. TestThisSuite holds that line.
+vision stream, reading it costs nothing. No build: the standard library, jetlink's check kit and the adapter module,
+whose top level is the standard library (plain TestCase, no Params, no OpenpilotTestCase), so it runs on every push
+before any scons. TestThisSuite holds that line.
 
 Stock modeld: jetlink's own check (check_seam: prepare() before modeld goes realtime, attach() once the small model is
 built, its result run and its frame_drop_ratio written, handed_over() asked), then what check_seam does not look at:
@@ -18,18 +19,25 @@ selfdrived: jetlink's swap events raised once a tick, before the init gate, with
 settling held as a native big model's load is; and openpilot's state machine and engageable reading the events bridge,
 which carries the big model's link loss to them.
 
-One class per file with hook lines (or none); the other processes' hook lines get classes of their own beside these,
-built on the same helpers.
+hardwared: JetlinkHardware built once and updated on every deviceState it publishes. manager: jetlinkd, a restarting
+process the adapter names and gates, right after the model manager. launch_chffrplus.sh: the jetlink symlink, and the
+boot hold that runs sudo only for the USB and iOS device links.
+
+One class per file with hook lines (or none), built on the same helpers.
 """
 import ast
 import json
 import os
+import re
 import subprocess
 import sys
 import unittest
 from pathlib import Path
 
+import jetlink
 from jetlink.openpilot.testing import check_seam
+
+from openpilot.sunnypilot import jetlink_adapter
 
 ROOT = Path(__file__).resolve().parents[4]
 OPENPILOT = ROOT / 'openpilot'
@@ -37,6 +45,9 @@ MODELD = OPENPILOT / 'selfdrive' / 'modeld' / 'modeld.py'
 MODELD_HELPERS = OPENPILOT / 'selfdrive' / 'modeld' / 'helpers.py'
 MODELD_V2 = OPENPILOT / 'sunnypilot' / 'modeld_v2' / 'modeld.py'
 SELFDRIVED = OPENPILOT / 'selfdrive' / 'selfdrived' / 'selfdrived.py'
+HARDWARED = OPENPILOT / 'system' / 'hardware' / 'hardwared.py'
+PROCESS_CONFIG = OPENPILOT / 'system' / 'manager' / 'process_config.py'
+LAUNCH = ROOT / 'launch_chffrplus.sh'
 # the name the hook lines call the adapter module by: from openpilot.sunnypilot import jetlink_adapter
 FACADE = 'jetlink_adapter'
 
@@ -321,6 +332,153 @@ class TestSelfdrived(unittest.TestCase):
     self.assertEqual([ast.unparse(a) for a in update.args], ['self.events_state'])
     (engageable,) = assignments(self.tree, 'ss.engageable')
     self.assertEqual(ast.unparse(engageable.value), 'not self.events_state.contains(ET.NO_ENTRY)')
+
+
+# -- hardwared --------------------------------------------------------------------
+
+def the_loop(fn: ast.FunctionDef) -> ast.While:
+  """`fn`'s main loop: the one while among its own statements."""
+  loops = [s for s in fn.body if isinstance(s, ast.While)]
+  if len(loops) != 1:
+    raise AssertionError(f"{len(loops)} loops among {fn.name}()'s statements, expected 1")
+  return loops[0]
+
+
+class TestHardwared(unittest.TestCase):
+  """openpilot/system/hardware/hardwared.py: JetlinkHardware built once, then updated on every deviceState it publishes,
+  offroad and onroad, with hardwared's onroad state and both of its offroad alert setters."""
+
+  @classmethod
+  def setUpClass(cls):
+    super().setUpClass()
+    cls.tree = parse(HARDWARED)
+    cls.thread = function(cls.tree, 'hardware_thread')
+    cls.loop = the_loop(cls.thread)
+
+  def test_nothing_else_of_jetlinks(self):
+    self.assertEqual(jetlink_names(self.tree), ['JetlinkHardware', 'jetlink_hw', 'openpilot.sunnypilot.system.hardware.jetlink_hw'])
+    imports = [(n.module, a.name, a.asname) for n in ast.walk(self.tree) if isinstance(n, ast.ImportFrom) for a in n.names
+               if 'jetlink' in (n.module or '').lower()]
+    self.assertEqual(imports, [('openpilot.sunnypilot.system.hardware.jetlink_hw', 'JetlinkHardware', None)])
+
+  def test_it_is_built_once_over_hardwareds_params_before_the_loop(self):
+    (built,) = assignments(self.tree, 'jetlink_hw')
+    self.assertEqual(ast.unparse(built.value), 'JetlinkHardware(params)')
+    self.assertTrue(any(s is built for s in self.thread.body), "built inside a branch: it may not exist in the loop")
+    (params,) = assignments(self.thread, 'params')
+    self.assertEqual(ast.unparse(params.value), 'Params()')
+    self.assertLess(at(params), at(built))
+    self.assertLess(at(built), at(self.loop))
+
+  def test_it_is_updated_on_every_published_loop(self):
+    (update,) = calls(self.tree, 'update', 'jetlink_hw')
+    # hardwared's onroad state, its deduplicating setter (the unavailable alert), and alertmanager's direct one (the
+    # iOS device revert's alert, which the panel clears behind the deduplicating setter's back)
+    self.assertEqual([ast.unparse(a) for a in update.args], ['started_ts is not None', 'set_offroad_alert_if_changed', 'set_offroad_alert'])
+    self.assertEqual(update.keywords, [])
+    function(self.tree, 'set_offroad_alert_if_changed')
+    imports = {(n.module, a.name) for n in ast.walk(self.tree) if isinstance(n, ast.ImportFrom) for a in n.names if a.asname is None}
+    self.assertTrue(('openpilot.selfdrive.selfdrived.alertmanager', 'set_offroad_alert') in imports)
+    # a statement of the loop's own body, so no branch skips it
+    (stmt,) = [s for s in self.loop.body if inside(s, update)]
+    assert isinstance(stmt, ast.Expr), ast.unparse(stmt)
+    self.assertIs(stmt.value, update)
+    # past the 2 Hz gate, the one statement of the loop's that skips the rest of it, and before the deviceState send
+    skips = [s for s in self.loop.body if any(isinstance(n, ast.Continue) for n in ast.walk(s))]
+    self.assertEqual(len(skips), 1, [ast.unparse(s.test) for s in skips if isinstance(s, ast.If)])
+    self.assertTrue('ign_edge' in ast.unparse(skips[0]))
+    (send,) = [c for c in calls(self.loop, 'send', 'pm') if c.args and ast.unparse(c.args[0]) == "'deviceState'"]
+    self.assertLess(at(skips[0]), at(stmt))
+    self.assertLess(at(stmt), at(send))
+    # with started_ts as this loop found it: hardwared decides onroad after the update
+    started = stores(self.loop, 'started_ts')
+    self.assertTrue(started)
+    self.assertTrue(all(at(stmt) < at(s) for s in started))
+
+
+# -- manager ----------------------------------------------------------------------
+
+class TestProcessConfig(unittest.TestCase):
+  """openpilot/system/manager/process_config.py: jetlinkd, the gadget owner, as a process manager starts again when it
+  dies, named and gated by the adapter (should_run: the link on, onroad and off)."""
+
+  @classmethod
+  def setUpClass(cls):
+    super().setUpClass()
+    cls.tree = parse(PROCESS_CONFIG)
+
+  def test_nothing_else_of_jetlinks(self):
+    self.assertEqual(jetlink_names(self.tree), [FACADE])
+    imports = {(n.module, a.name, a.asname) for n in ast.walk(self.tree) if isinstance(n, ast.ImportFrom) for a in n.names}
+    self.assertTrue(('openpilot.sunnypilot', FACADE, None) in imports, imports)
+    self.assertTrue(('openpilot.sunnypilot.system.manager.processes', 'RestartingPythonProcess', None) in imports, imports)
+
+  def test_the_owner_is_the_adapters(self):
+    (owner,) = calls(self.tree, 'RestartingPythonProcess')
+    self.assertEqual([ast.unparse(a) for a in owner.args], [f'{FACADE}.OWNER', f'{FACADE}.__name__', f'{FACADE}.should_run'])
+    self.assertEqual(owner.keywords, [])
+
+  def test_it_is_listed_right_after_the_model_manager_in_procs(self):
+    (owner,) = calls(self.tree, 'RestartingPythonProcess')
+    (listed,) = [n for n in ast.walk(self.tree) if isinstance(n, ast.List) and any(e is owner for e in n.elts)]
+    index = next(i for i, e in enumerate(listed.elts) if e is owner)
+    self.assertGreater(index, 0)
+    before = listed.elts[index - 1]
+    assert isinstance(before, ast.Call), ast.unparse(before)
+    self.assertEqual(ast.unparse(before.args[0]), "'models_manager'")
+    # and the list is procs'
+    (added,) = [n for n in self.tree.body if isinstance(n, ast.AugAssign) and n.value is listed]
+    self.assertEqual(ast.unparse(added.target), 'procs')
+    self.assertIsInstance(added.op, ast.Add)
+
+
+# -- launch -----------------------------------------------------------------------
+
+class TestLaunch(unittest.TestCase):
+  """launch_chffrplus.sh: the jetlink symlink beside the other submodules' (the import path on the device), and the boot
+  hold of the USB-C port, which runs sudo only on a device, only for the USB and iOS device links, and only with the
+  jetlink checkout there."""
+
+  @classmethod
+  def setUpClass(cls):
+    super().setUpClass()
+    cls.lines = [line.strip() for line in LAUNCH.read_text().splitlines()]
+    cls.code = [line for line in cls.lines if line and not line.startswith('#')]
+
+  def jetlink_lines(self) -> list[str]:
+    return [line.split('  #')[0].strip() for line in self.code if 'jetlink' in line.lower()]
+
+  def test_these_are_all_of_jetlinks_lines(self):
+    self.assertEqual(self.jetlink_lines(), [
+      'ln -sfn jetlink_repo/jetlink jetlink',
+      'case "$(cat /data/params/d/JetlinkLink 2>/dev/null)" in',
+      '1|2) [ -f jetlink/comma/jetlink-root.sh ] && sudo -n bash jetlink/comma/jetlink-root.sh boot /data/params/d/JetlinkLink & ;;',
+    ])
+
+  def test_the_symlink_follows_tinygrads(self):
+    index = self.code.index('ln -sfn tinygrad_repo/tinygrad tinygrad')
+    self.assertEqual(self.code[index + 1].split('  #')[0], 'ln -sfn jetlink_repo/jetlink jetlink')
+
+  def test_the_boot_hold_is_on_a_device_and_for_the_port_modes_only(self):
+    _, case, hold = self.jetlink_lines()
+    start = self.code.index(case)
+    self.assertEqual(self.code[start + 1], hold)
+    self.assertEqual(self.code[start + 2], 'esac')
+    # inside the AGNOS block
+    agnos = max(i for i, line in enumerate(self.code[:start]) if line == 'if [ -f /AGNOS ]; then')
+    self.assertFalse('fi' in self.code[agnos:start], "the AGNOS block ends before the boot hold")
+    self.assertTrue('fi' in self.code[start + 3:])
+    # the setting's file and the modes the adapter names: sudo runs for no other value, nor for an unreadable file
+    self.assertTrue(f'/data/params/d/{jetlink_adapter.KEYS.link}' in case)
+    modes = '|'.join(str(jetlink_adapter.MODES.index(m)) for m in jetlink_adapter.PORT_MODES)
+    self.assertTrue(hold.startswith(f'{modes}) [ -f jetlink/comma/jetlink-root.sh ] && sudo '), hold)
+    self.assertEqual(sum('sudo' in line for line in self.code if 'jetlink' in line.lower()), 1)
+
+  def test_the_script_and_its_command_are_jetlinks(self):
+    script = ROOT / 'jetlink_repo' / 'jetlink' / 'comma' / 'jetlink-root.sh'
+    self.assertTrue(script.is_file(), script)
+    self.assertEqual(Path(jetlink.__file__).resolve().parent / 'comma' / 'jetlink-root.sh', script.resolve())
+    self.assertEqual(len(re.findall(r'^\s*boot\) cmd_boot "\$@" ;;$', script.read_text(), flags=re.MULTILINE)), 1)
 
 
 # -- this suite -------------------------------------------------------------------
