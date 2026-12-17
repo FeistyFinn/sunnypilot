@@ -82,8 +82,8 @@ function launch {
   if [ -f /AGNOS ]; then
     # VTB: jetlink boot hold begin
     # With jetlink's USB (1) or iOS device (2) link on, draw no current from the USB-C port from boot. sudo runs only
-    # in those two modes, only on the comma 4 (devicetree model "comma mici", NULs dropped, as the jetlink adapter
-    # reads it) and only when the jetlink checkout is there.
+    # in those two modes, only on the comma 4 (the devicetree model, its NULs dropped, must equal "comma mici" exactly)
+    # and only when the jetlink checkout is there.
     case "$(cat /data/params/d/JetlinkLink 2>/dev/null)" in
       1|2)
         if [ "$({ tr -d '\0' < /sys/firmware/devicetree/base/model; } 2>/dev/null)" = "comma mici" ] && [ -f jetlink/comma/jetlink-root.sh ]; then
