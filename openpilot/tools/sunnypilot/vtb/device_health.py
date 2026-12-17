@@ -18,11 +18,15 @@ Design constraints (validated against source + real rlogs):
  - Route dates come from the first GPS fix (gpsLocationExternal / gpsLocation unixTimestampMillis),
    else initData.wallTimeNanos (the device clock -- possibly unset), else the rlog mtime; the source
    is shown, because a device that booted without time sync logs a wrong clock.
- - comm/thermal/space events come from `onroadEvents` ONLY (onroadEventsSP is a separate MADS
-   enum). onroadEvents republishes all active events every frame, so we count rising edges +
-   seconds-active, not raw per-frame occurrences.
+ - comm/thermal/space/model events come from `onroadEvents`, plus the one SP event a big driving model adds
+   (bigModelLinkLost, read from onroadEventsSP by its logged number: event_names). Each list is the full active
+   set, so we count rising edges + seconds-active, not raw per-frame occurrences.
+ - Software performance (schema 3): per-core CPU (cpuUsagePercent[i]; core 7 is where modeld runs), the driver-
+   monitoring model's cadence (driverStateV2 rate + longest gap, rlog only: the qlog keeps 1 in 10), the big model's
+   share of modelV2 frames and modelExecutionTime split big/small (with a host-linked big model it includes the
+   link's round trip).
  - maxTempC is 5s-filtered (lags load, ramps from 0 at drive start); use percentiles, not min.
- - Self-contained: reuses only the device-profile log roots + the LogReader read pattern; the
+ - Self-contained: reuses only the device-profile log roots, the LogReader read pattern and event_names; the
    shared signals.npz cache and logio resolvers are never touched.
 
 Usage:
@@ -51,7 +55,7 @@ except ModuleNotFoundError:
 
 import numpy as np
 
-from openpilot.tools.sunnypilot.vtb import device_profile
+from openpilot.tools.sunnypilot.vtb import device_profile, event_names
 from openpilot.tools.sunnypilot.vtb.vtb_constants import DEFAULT_DEVICE_TYPE, device_hw
 
 # Log file preference per segment: rlog (full, carries modelV2) first, else qlog (24x smaller, no
@@ -59,7 +63,8 @@ from openpilot.tools.sunnypilot.vtb.vtb_constants import DEFAULT_DEVICE_TYPE, de
 _LOG_NAMES = ("rlog.zst", "rlog.bz2", "rlog", "qlog.zst", "qlog.bz2", "qlog")
 
 # Cache schema + the exact extracted metric set. Bump SCHEMA (or the signature changes) to invalidate.
-CACHE_SCHEMA = 2   # 2 = + per-segment ident (deviceType, wall clock, first GPS fix) and intakeTempC
+CACHE_SCHEMA = 3   # 2 = + per-segment ident (deviceType, wall clock, first GPS fix) and intakeTempC;
+                   # 3 = + per-core CPU, driverStateV2 cadence, modelV2 big + frameDropPerc, big-model events
 _NPZ = "device_health.npz"
 _META = "device_health.meta.json"
 
@@ -70,9 +75,16 @@ MODEL_BUDGET_MS = 50.0        # modelV2 @ 20Hz -> 50ms period; steady-state p95 
 FAN_SATURATED = 100          # fanSpeedPercentDesired at 100% = cooling maxed
 CRASH_STREAK = 3             # consecutive managerState samples (2Hz) 'shouldBeRunning and not running' = ~1.5s
 
-# onroadEvents we care about for device health (EventName strings; read from onroadEvents ONLY)
+# onroadEvents we care about for device health (EventName strings, read by number: event_names)
 HEALTH_EVENTS = ("overheat", "commIssue", "commIssueAvgFreq", "outOfSpace", "lowMemory",
-                 "processNotRunning", "highCpuUsage", "tooDistracted")
+                 "processNotRunning", "highCpuUsage", "tooDistracted", "modeldLagging", "bigModelLoading", "bigModelFailed")
+# ...and from onroadEventsSP: the big model's host link dropping (the fork's own ordinal, read by number)
+HEALTH_EVENTS_SP = (event_names.LINK_LOST,)
+N_CORES = 8                  # cpuUsagePercent entries kept per sample (the SDM845 has 8; fewer pad with NaN)
+MODEL_CORE = 7               # modeld's realtime core
+DM_HZ = 20.0                 # driverStateV2's rate (cereal services)
+DM_HZ_MIN = 18.0             # a route below this rate is an anomaly
+DM_GAP_MAX_MS = 250.0        # ...as is any gap longer than this (5 frames)
 
 # the deviceState series columns we extract + persist (name -> npz dtype)
 _DS_COLS = {
@@ -85,8 +97,8 @@ _DS_COLS = {
 GPS_SERVICES = ("gpsLocationExternal", "gpsLocation")
 _GPS_SANE_MS = 1_577_836_800_000   # 2020-01-01: an earlier GPS timestamp is a not-yet-valid fix
 # metric-set signature -> any change to what/how we extract invalidates stale caches
-_METRIC_SIG = ("ds:" + ",".join(_DS_COLS) + "|model:execMs|ev:" + ",".join(HEALTH_EVENTS) + f"|crash>={CRASH_STREAK}" +
-               "|ident:deviceType,wallTimeNanos,gps")
+_METRIC_SIG = ("ds:" + ",".join(_DS_COLS) + f"|cores:{N_CORES}|model:execMs,big,drop|dm:t|ev:" + ",".join(HEALTH_EVENTS) +
+               "|evsp:" + ",".join(HEALTH_EVENTS_SP) + f"|crash>={CRASH_STREAK}" + "|ident:deviceType,wallTimeNanos,gps,qlog")
 
 
 def _fmax(seq):
@@ -98,6 +110,38 @@ def _fmean(seq):
   return float(np.mean(seq)) if len(seq) else float("nan")
 
 
+def _cores(seq):
+  """cpuUsagePercent as N_CORES floats, NaN-padded (an early-boot frame carries none)."""
+  out = [float(seq[i]) for i in range(min(len(seq), N_CORES))]   # a capnp list does not slice
+  return out + [float("nan")] * (N_CORES - len(out))
+
+
+class _EdgeCounter:
+  """Rising edges + seconds-active of named events across full active lists (within a segment)."""
+  def __init__(self, names):
+    self.names = names
+    self.prev = dict.fromkeys(names, False)
+    self.edges = dict.fromkeys(names, 0)
+    self.secs = dict.fromkeys(names, 0.0)
+    self.last_t = dict.fromkeys(names, None)
+
+  def update(self, t, active):
+    for n in self.names:
+      on = n in active
+      if on and not self.prev[n]:
+        self.edges[n] += 1                                 # rising edge = one incident
+      if self.prev[n] and self.last_t[n] is not None:
+        # seconds-active: the interval since the last list, if the event was on at its start. selfdrived publishes a
+        # list on every change (and once a second), so that is exact; counting it when the event is on at its END
+        # instead would charge up to a second before each onset and drop the second before each end
+        self.secs[n] += max(0.0, t - self.last_t[n])
+      self.prev[n] = on
+      self.last_t[n] = t
+
+  def summary(self):
+    return {n: {"edges": self.edges[n], "secs": round(self.secs[n], 2)} for n in self.names if self.edges[n] or self.secs[n]}
+
+
 # --------------------------------------------------------------------------- per-segment decode
 def _decode_segment(rlog):
   """ONE which()-dispatch LogReader pass over a segment -> (arrays, events, manager, ident) where ident =
@@ -105,16 +149,17 @@ def _decode_segment(rlog):
   from openpilot.tools.lib.logreader import LogReader
 
   cols = {k: [] for k in _DS_COLS}  # each value is an independent per-message accumulator list
-  model_t, model_ms = [], []
-  ev_prev = dict.fromkeys(HEALTH_EVENTS, False)
-  ev_edges = dict.fromkeys(HEALTH_EVENTS, 0)
-  ev_secs = dict.fromkeys(HEALTH_EVENTS, 0.0)
-  ev_last_t = dict.fromkeys(HEALTH_EVENTS, None)
+  cores = []
+  model_t, model_ms, model_big, model_drop = [], [], [], []
+  dm_t = []
+  ev = _EdgeCounter(HEALTH_EVENTS)
+  ev_sp = _EdgeCounter(HEALTH_EVENTS_SP)
   mgr_streak = {}      # proc name -> current consecutive-bad streak
   mgr_maxstreak = {}   # proc name -> max streak seen
   mgr_exit_pos = set()  # procs that exited with exitCode > 0 (crash)
   mgr_exit_neg = set()  # procs that exited with exitCode < 0 (signal / clean shutdown)
-  ident = {"device_type": None, "wall_time_ns": None, "gps_ms": None}
+  ident = {"device_type": None, "wall_time_ns": None, "gps_ms": None,
+           "qlog": os.path.basename(rlog).startswith("qlog")}   # the qlog keeps 1 in 10 driverStateV2: no DM cadence
 
   for msg in LogReader([rlog], sort_by_time=True):
     w = msg.which()
@@ -145,20 +190,18 @@ def _decode_segment(rlog):
       cols["powerDrawW"].append(float(ds.powerDrawW))
       cols["somPowerDrawW"].append(float(ds.somPowerDrawW))
       cols["intakeTempC"].append(float(ds.intakeTempC))
+      cores.append(_cores(ds.cpuUsagePercent))
     elif w == "modelV2":
       model_t.append(msg.logMonoTime * 1e-9)
       model_ms.append(float(msg.modelV2.modelExecutionTime) * 1e3)
+      model_big.append(bool(msg.modelV2.big))
+      model_drop.append(float(msg.modelV2.frameDropPerc))
+    elif w == "driverStateV2":
+      dm_t.append(msg.logMonoTime * 1e-9)
     elif w == "onroadEvents":
-      t = msg.logMonoTime * 1e-9
-      active = {str(e.name) for e in msg.onroadEvents}
-      for n in HEALTH_EVENTS:
-        on = n in active
-        if on and not ev_prev[n]:
-          ev_edges[n] += 1                                 # rising edge = one incident
-        if on and ev_last_t[n] is not None:
-          ev_secs[n] += max(0.0, t - ev_last_t[n])         # seconds-active (boundary-safe within seg)
-        ev_prev[n] = on
-        ev_last_t[n] = t
+      ev.update(msg.logMonoTime * 1e-9, {name for _, name in event_names.native_events(msg.onroadEvents)})
+    elif w == "onroadEventsSP":
+      ev_sp.update(msg.logMonoTime * 1e-9, {name for _, name in event_names.sp_events(msg.onroadEventsSP.events)})
     elif w == "managerState":
       for p in msg.managerState.processes:
         nm = str(p.name)
@@ -170,10 +213,13 @@ def _decode_segment(rlog):
           (mgr_exit_pos if int(p.exitCode) > 0 else mgr_exit_neg).add(nm)
 
   arrays = {k: np.array(v, dtype=_DS_COLS[k]) for k, v in cols.items()}
+  arrays["cpu_cores"] = np.array(cores, dtype=np.float32).reshape(-1, N_CORES)
   arrays["model_t"] = np.array(model_t, dtype=np.float64)
   arrays["model_ms"] = np.array(model_ms, dtype=np.float32)
-  events = {n: {"edges": ev_edges[n], "secs": round(ev_secs[n], 2)} for n in HEALTH_EVENTS
-            if ev_edges[n] or ev_secs[n]}
+  arrays["model_big"] = np.array(model_big, dtype=np.bool_)
+  arrays["model_drop"] = np.array(model_drop, dtype=np.float32)
+  arrays["dm_t"] = np.array(dm_t, dtype=np.float64)
+  events = {**ev.summary(), **ev_sp.summary()}
   manager = {"crashed": sorted(nm for nm, s in mgr_maxstreak.items() if s >= CRASH_STREAK),
              "exit_pos": sorted(mgr_exit_pos), "exit_neg": sorted(mgr_exit_neg)}
   return arrays, events, manager, ident
@@ -296,6 +342,23 @@ def _pct(a, q):
   return float(np.percentile(a, q)) if len(a) else float("nan")
 
 
+def _dm_cadence(ok):
+  """(rate Hz, longest gap ms, frames) of driverStateV2 over the rlog segments: gaps are taken within each segment, so a
+  segment that was never pulled is not a gap. NaN when no rlog segment logged two frames."""
+  n = 0
+  span = 0.0
+  gap = float("nan")
+  for s in ok:
+    t = s["arrays"].get("dm_t")
+    if (s.get("ident") or {}).get("qlog") or t is None or len(t) < 2:
+      continue
+    n += len(t) - 1
+    span += float(t[-1] - t[0])
+    g = float(np.diff(t).max()) * 1e3
+    gap = g if not np.isfinite(gap) else max(gap, g)
+  return (n / span if span > 0 else float("nan")), gap, n
+
+
 def _route_date(ok):
   """(date string, source) for a route: first GPS fix > device wall clock (initData) > rlog mtime."""
   gps = [s["ident"].get("gps_ms") for s in ok if s.get("ident") and s["ident"].get("gps_ms")]
@@ -339,6 +402,11 @@ def _route_summary(name, segs):
   model_ms = cat("model_ms")
   power = cat("powerDrawW")
   intake = cat("intakeTempC")
+  big = cat("model_big").astype(bool)
+  drop = cat("model_drop")
+  core_arrs = [s["arrays"]["cpu_cores"] for s in ok if len(s["arrays"].get("cpu_cores", ()))]
+  cores = np.concatenate(core_arrs) if core_arrs else np.full((0, N_CORES), np.nan, dtype=np.float32)
+  dm_hz, dm_gap, dm_n = _dm_cadence(ok)
 
   # sample period for time-in-state (deviceState ~2Hz); robust to gaps via median dt
   dt = float(np.median(np.diff(t))) if len(t) > 1 else 0.5
@@ -374,6 +442,13 @@ def _route_summary(name, segs):
     "cpu_mean_p50": _pct(cpu_mean, 50), "cpu_mean_p95": _pct(cpu_mean, 95), "cpu_max_p95": _pct(cpu_max, 95),
     "mem_p95": _pct(mem, 95), "mem_max": _pct(mem, 100), "gpu_p95": _pct(gpu, 95),
     "model_p95_ms": _pct(model_ms, 95), "model_peak_ms": _pct(model_ms, 100),
+    "n_model": int(len(model_ms)), "big_share": float(np.mean(big)) if len(big) else float("nan"),
+    "model_big_p50_ms": _pct(model_ms[big], 50), "model_big_p99_ms": _pct(model_ms[big], 99),
+    "model_small_p50_ms": _pct(model_ms[~big], 50), "model_small_p99_ms": _pct(model_ms[~big], 99),
+    "model_drop_p95": _pct(drop, 95), "model_drop_max": _pct(drop, 100),
+    "cpu7_p50": _pct(cores[:, MODEL_CORE], 50), "cpu7_p95": _pct(cores[:, MODEL_CORE], 95),
+    "cpu_core_p95": [_pct(cores[:, i], 95) for i in range(N_CORES)],
+    "dm_hz": dm_hz, "dm_max_gap_ms": dm_gap, "dm_n": dm_n,
     "power_p95_w": _pct(power, 95),
     "intake_p95": _pct(intake, 95) if hw["has_ambient"] else float("nan"),
     "events": events, "crashed": sorted(crashed), "exit_pos": sorted(exit_pos),
@@ -422,6 +497,23 @@ def _worst(rows, key):
   return max((r[key] for r in rows if np.isfinite(r[key])), default=float("nan"))
 
 
+def _least(rows, key):
+  return min((r[key] for r in rows if np.isfinite(r.get(key, float("nan")))), default=float("nan"))
+
+
+def _perf_cell(s):
+  """One route's software performance: DM cadence, modeld's core, the big model's share and the model timing."""
+  big = s.get("big_share", float("nan"))
+  parts = [f"DM {_fmt(s.get('dm_hz', float('nan')), ' Hz')} max gap {_fmt(s.get('dm_max_gap_ms', float('nan')), ' ms', 0)}",
+           f"core {MODEL_CORE} p50/p95 {_fmt(s.get('cpu7_p50', float('nan')), '%', 0)}/{_fmt(s.get('cpu7_p95', float('nan')), '%', 0)}",
+           f"big {_fmt(big * 100 if np.isfinite(big) else big, '%', 0)}",
+           f"model small p50/p99 {_fmt(s.get('model_small_p50_ms', float('nan')))}/{_fmt(s.get('model_small_p99_ms', float('nan')), ' ms')}"]
+  if np.isfinite(big) and big > 0:
+    parts.append(f"big p50/p99 {_fmt(s['model_big_p50_ms'])}/{_fmt(s['model_big_p99_ms'], ' ms')}")
+  parts.append(f"drop p95/max {_fmt(s.get('model_drop_p95', float('nan')), '%')}/{_fmt(s.get('model_drop_max', float('nan')), '%')}")
+  return " | ".join(parts)
+
+
 def _device_block(device_type, rows):
   """Worst-case stats for ONE device type, judged against that hardware's thermal bands."""
   hw = device_hw(device_type)
@@ -433,6 +525,8 @@ def _device_block(device_type, rows):
     "cold_ref": min(p50s) if p50s else float("nan"),
     "worst_p95": _worst(rows, "maxT_p95"), "worst_peak": _worst(rows, "maxT_max"),
     "worst_model_p95": _worst(rows, "model_p95_ms"), "worst_mem_max": _worst(rows, "mem_max"),
+    "worst_cpu7_p95": _worst(rows, "cpu7_p95"), "worst_dm_gap_ms": _worst(rows, "dm_max_gap_ms"),
+    "least_dm_hz": _least(rows, "dm_hz"), "any_big": any(np.isfinite(r["big_share"]) and r["big_share"] > 0 for r in rows),
     "worst_intake_p95": _worst(rows, "intake_p95") if hw["has_ambient"] else float("nan"),
     "hot_route": max(rows, key=lambda r: r["maxT_max"] if np.isfinite(r["maxT_max"]) else -1e9, default=None),
     "any_overheat": any(r["secs_overheated"] > 0 for r in rows),
@@ -456,9 +550,14 @@ def build_report(summaries, cold):
     if s["model_p95_ms"] > MODEL_BUDGET_MS:
       anomalies.append(f"{s['route']} ({d}): model loop p95 {_fmt(s['model_p95_ms'],'ms')} > {MODEL_BUDGET_MS:.0f}ms budget")
     for n, e in s["events"].items():
-      if n in ("commIssue", "outOfSpace", "lowMemory", "processNotRunning") and (e["edges"] or e["secs"]):
+      if n in ("commIssue", "outOfSpace", "lowMemory", "processNotRunning", "modeldLagging", "bigModelFailed",
+               event_names.LINK_LOST) and (e["edges"] or e["secs"]):
         tag = " [not device-attributable]" if n == "commIssue" else ""
         anomalies.append(f"{s['route']} ({d}): {n} x{e['edges']} ({_fmt(e['secs'],'s')}){tag}")
+    if np.isfinite(s["dm_hz"]) and s["dm_hz"] < DM_HZ_MIN:
+      anomalies.append(f"{s['route']} ({d}): driver monitoring at {_fmt(s['dm_hz'], ' Hz')} < {DM_HZ_MIN:.0f} Hz")
+    if np.isfinite(s["dm_max_gap_ms"]) and s["dm_max_gap_ms"] > DM_GAP_MAX_MS:
+      anomalies.append(f"{s['route']} ({d}): driver monitoring gap {_fmt(s['dm_max_gap_ms'], ' ms', 0)} > {DM_GAP_MAX_MS:.0f} ms")
 
   # never pool worst-case thermals across device types: each hardware has its own bands
   groups: dict[str, list] = {}
@@ -493,6 +592,14 @@ def print_terminal(rep):
     print(f"  any overheated (thermalStatus>=overheated): {'YES' if b['any_overheat'] else 'no'}")
     print(f"Software: worst model-loop p95 = {_fmt(b['worst_model_p95'],'ms')} (budget 50ms)" +
           f"   worst mem peak = {_fmt(b['worst_mem_max'],'%')}   process deaths: {'YES' if b['any_crash'] else 'no'}")
+    print(f"  worst core {MODEL_CORE} p95 = {_fmt(b['worst_cpu7_p95'],'%')}   driver monitoring: lowest rate " +
+          f"{_fmt(b['least_dm_hz'],' Hz')} (nominal {DM_HZ:.0f}), longest gap {_fmt(b['worst_dm_gap_ms'],' ms',0)}" +
+          f"   big model ran: {'YES' if b['any_big'] else 'no'}")
+  live = [s for s in rep["summaries"] if not s.get("empty")]
+  if live:
+    print("Per-route performance:")
+    for s in live:
+      print(f"  {s['route']}: {_perf_cell(s)}")
   verdict = "THERMALLY HEALTHY, no throttling, no process deaths" if not (rep["any_overheat"] or rep["any_crash"]) \
     else "ATTENTION NEEDED (see anomalies)"
   print(f"Verdict: {verdict}")
@@ -547,7 +654,12 @@ def build_note(rep):
            "Across-route stats are the worst per-route value.")
   L.append("- **Model-loop timing:** the verdict uses `modelExecutionTime` **p95** (steady-state). The per-route " +
            "**peak** column (~0.5 s on every route) is the first-frame warmup on drive start, not a live stall.")
-  L.append("- **Events** are read from `onroadEvents` only, counted as rising edges + seconds-active " +
+  L.append("- **Performance (schema 3):** per-core CPU from `cpuUsagePercent` (core 7 runs modeld); driver monitoring " +
+           "cadence from `driverStateV2` (20 Hz nominal; rate and longest gap within each rlog segment -- a qlog keeps " +
+           "1 in 10, so qlog segments are left out); the big model's share of `modelV2` frames, and " +
+           "`modelExecutionTime` split big/small (a host-linked big model's time includes the link's round trip).")
+  L.append("- **Events** are read from `onroadEvents` (and the big model's link loss from `onroadEventsSP`, by its " +
+           "logged number), counted as rising edges + seconds-active " +
            "(counted per-segment, so multi-segment events over-count edges / under-count seconds by a few % " +
            "at segment boundaries). `commIssue` is reported but **not attributed as a device defect** — it " +
            "cannot be separated from operator-induced load (e.g. a live logger on a moving comma) from the logs alone.\n")
@@ -572,6 +684,19 @@ def build_note(rep):
              f"{_fmt(s['dur_min'])} | {_fmt(s['maxT_p50'])}/{_fmt(s['maxT_p95'])}/{_fmt(s['maxT_max'])} | " +
              f"{_fmt(s['secs_overheated'])} | {_fmt(s['secs_fan_sat'])} | {_fmt(s['cpu_mean_p95'])} | " +
              f"{_fmt(s['mem_max'])} | {_fmt(s['model_p95_ms'])}/{_fmt(s['model_peak_ms'])} | {notes} |")
+  L.append("\n## Per-route performance\n")
+  L.append(f"| Route | DM Hz | DM max gap (ms) | core {MODEL_CORE} p50/p95 % | big model % | model small p50/p99 (ms) | " +
+           "model big p50/p99 (ms) | frame drop p95/max % |")
+  L.append("|---|---|---|---|---|---|---|---|")
+  for s in rep["summaries"]:
+    if s.get("empty"):
+      continue
+    big = s["big_share"] * 100 if np.isfinite(s["big_share"]) else float("nan")
+    L.append(f"| {s['route']} | {_fmt(s['dm_hz'])} | {_fmt(s['dm_max_gap_ms'], nd=0)} | " +
+             f"{_fmt(s['cpu7_p50'], nd=0)}/{_fmt(s['cpu7_p95'], nd=0)} | {_fmt(big, nd=0)} | " +
+             f"{_fmt(s['model_small_p50_ms'])}/{_fmt(s['model_small_p99_ms'])} | " +
+             f"{_fmt(s['model_big_p50_ms'])}/{_fmt(s['model_big_p99_ms'])} | " +
+             f"{_fmt(s['model_drop_p95'])}/{_fmt(s['model_drop_max'])} |")
   L.append("")
   return "\n".join(L)
 
