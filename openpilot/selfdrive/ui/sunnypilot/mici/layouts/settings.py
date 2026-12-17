@@ -9,6 +9,7 @@ from openpilot.selfdrive.ui.mici.layouts.settings.settings import SettingsBigBut
 from openpilot.selfdrive.ui.mici.layouts.settings.device.device_layout import DeviceLayoutMici
 from openpilot.selfdrive.ui.mici.widgets.button import BigCircleButton
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationDialog, BigDialog
+from openpilot.selfdrive.ui.sunnypilot.mici.layouts.jetlink import JetlinkLayoutMici, jetlink_offered
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.sunnylink import SunnylinkLayoutMici
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.models import ModelsLayoutMici
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.tesla import TeslaLayoutMici, is_tesla_car
@@ -57,6 +58,12 @@ class SettingsLayoutSP(OP.SettingsLayout):
     self.tesla_btn.set_click_callback(lambda: gui_app.push_widget(self.tesla_panel))
     self.tesla_btn.set_visible(is_tesla_car)
 
+    # jetlink: the big driving model on a USB-attached host; the panel holds the link's only on-device off switch
+    self.jetlink_panel = JetlinkLayoutMici()
+    self.jetlink_btn = SettingsBigButton(tr("jetlink"), "", gui_app.texture("icons_mici/chestnut.png", 68, 40))
+    self.jetlink_btn.set_click_callback(lambda: gui_app.push_widget(self.jetlink_panel))
+    self.jetlink_btn.set_visible(jetlink_offered)
+
     # onroad: enable button sits at the front (left of toggles)
     self._enable_offroad_btn_onroad = BigCircleButton(self.icon_offroad_enable, red=True)
     self._enable_offroad_btn_onroad.set_click_callback(lambda: self._handle_always_offroad(True))
@@ -77,6 +84,7 @@ class SettingsLayoutSP(OP.SettingsLayout):
     items.insert(5, sunnylink_btn)
     # by identity, not another magic index: right after driving
     items.insert(items.index(models_btn), self.tesla_btn)
+    items.insert(items.index(models_btn) + 1, self.jetlink_btn)
 
     # front slots (only one ever visible at a time): exit-always-offroad, then enable-onroad
     items.insert(0, self._enable_offroad_btn_onroad)

@@ -6,11 +6,13 @@ See the LICENSE.md file in the root directory for more details.
 """
 from collections.abc import Callable
 from enum import Enum
+from typing import TYPE_CHECKING
 
 from openpilot.cereal import messaging, log, custom
 from opendbc.car.structs import car
 from opendbc.sunnypilot.car.interfaces import has_bsm
 from openpilot.common.params import Params
+from openpilot.selfdrive.ui.sunnypilot import jetlink_ui
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.display import OnroadBrightness
 from openpilot.sunnypilot.models.helpers import ACTIVE_BUNDLE_KEYS, get_active_source
 from openpilot.sunnypilot.sunnylink.sunnylink_state import SunnylinkState
@@ -35,7 +37,15 @@ class UIStateSP:
   chestnut_present: bool
   chestnut_active: bool | None
   chestnut_loading: bool
+  chestnut_state: Enum
+  usb_unknown: bool
+  started: bool
+  started_time: float
+  sm: messaging.SubMaster
   is_offroad: Callable[[], bool]
+
+  if TYPE_CHECKING:
+    def received_since_started(self, service: str) -> bool: ...  # UIState's
 
   def __init__(self):
     self.params = Params()
@@ -77,11 +87,42 @@ class UIStateSP:
     self.wide_cam_at_low_speed: bool = False
     self._sp_initialized: bool = False
 
+    # jetlink (the big driving model on a USB-attached host): its snapshot, and whether its engine waits for the swap
+    # window (the chestnut icon then shows READY, dimmed)
+    self.jetlink: jetlink_ui.Snapshot = jetlink_ui.LINK_OFF
+    self.jetlink_waiting: bool = False
+    self._jetlink_big_seen: bool = False
+    self._jetlink_started_time: float | None = None
+
   def update(self) -> None:
     if self.sunnylink_enabled:
       self.sunnylink_state.start()
     else:
       self.sunnylink_state.stop()
+    self._update_jetlink()
+
+  def _update_jetlink(self) -> None:
+    """jetlink's snapshot onto upstream's chestnut icon, after _update_chestnut_state (UIState.update runs this last).
+    While the link has something to show and no chestnut is fitted, chestnut_state is the link's, so the home footer
+    and the onroad model-source slot show it with no edit to either. Its host is the comma's USB gadget host and
+    enumerates nothing, which is not an unknown USB device."""
+    cache = jetlink_ui.cache()
+    cache.start()
+    snap = self.jetlink = cache.get()
+    if snap.holds_port:
+      self.usb_unknown = False
+    if self._jetlink_started_time != self.started_time:  # a new drive (started_time moves at each onroad edge)
+      self._jetlink_started_time = self.started_time
+      self._jetlink_big_seen = False
+    if not snap.drives_icon or self.sm["deviceState"].chestnutPresent:
+      self.jetlink_waiting = False
+      return
+    model_seen = self.received_since_started("modelV2")
+    running_big = bool(self.sm.alive["modelV2"] and self.sm["modelV2"].big)
+    self._jetlink_big_seen = self._jetlink_big_seen or (self.started and model_seen and running_big)
+    value, self.jetlink_waiting = jetlink_ui.chestnut_value(snap, self.started, model_seen, running_big, self._jetlink_big_seen)
+    self.chestnut_present = False  # the port's cable is the link's host, never a chestnut (models' source picks the small slot)
+    self.chestnut_state = type(self.chestnut_state)(value)
 
   def onroad_brightness_handle_alerts(self, _ui_state, alert):
     if not _ui_state.received_since_started("carState"):
@@ -172,6 +213,8 @@ class UIStateSP:
       self.has_icbm = self.CP_SP.intelligentCruiseButtonManagementAvailable and self.params.get_bool("IntelligentCruiseButtonManagement")
     self.car_platform_bundle = self.params.get("CarPlatformBundle")
 
+    if self.jetlink.holds_port:
+      self.usb_unknown = False  # UIState.update_params decided it just now, from an enumeration the link's host never makes
     self._enforce_constraints()
     source = get_active_source(chestnut=self.chestnut_present, chestnut_active=self.chestnut_active,
                                chestnut_loading=self.chestnut_loading, offroad=self.is_offroad())
