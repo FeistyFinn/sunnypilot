@@ -14,7 +14,8 @@ pass through the iOS device link on the way from USB to off. The iOS device link
 what it does to the network, and is refused outright while the comma's Wi-Fi is on that link's network: the same
 predicate hardwared's revert uses (jetlink_hw.ios_link_clashes), so the picker never writes what hardwared would undo.
 On any device but a comma 4 the panel says so and has no picker. The status shown is jetlink_ui's snapshot, read off
-the UI thread; nothing here reads params per frame.
+the UI thread; nothing here reads params per frame. The picker and the link button re-read JetlinkLink when that
+snapshot shows it changed, so hardwared's revert to usb shows while the panel is open.
 """
 from collections.abc import Callable
 
@@ -145,6 +146,7 @@ class JetlinkLinkPickerMici(NavScroller):
     self._params = params
     self._clash = clash if clash is not None else jetlink_hw.ios_link_clashes
     self.selected = read_link_choice(params)
+    self._seen_link: int | None = None  # JetlinkLink as jetlink_ui's cache last had it, for follow()
 
     # GreyBigButton leaves line breaks to the caller: the first line must clear the icon (top right)
     header = GreyBigButton(tr("jetlink link"), tr("usb: a Mac or PC\niOS device: its app"),
@@ -161,9 +163,21 @@ class JetlinkLinkPickerMici(NavScroller):
     super().show_event()
     self.refresh()
 
+  def _update_state(self):
+    super()._update_state()
+    self.follow(jetlink_ui.cache().get().link)
+
   def refresh(self) -> None:
     self.selected = read_link_choice(self._params)
     self._sync()
+
+  def follow(self, link: int) -> None:
+    """Re-read the setting when jetlink_ui's cache sees JetlinkLink change while the panel is open (hardwared's revert
+    of the iOS device link to usb, an ssh write): one param read per change, none per frame. The cache only says when:
+    the selection is the param's, so a tap the cache has not caught up with yet is never undone."""
+    if link != self._seen_link:
+      self._seen_link = link
+      self.refresh()
 
   def _sync(self) -> None:
     for link, option in self.options.items():
@@ -231,13 +245,15 @@ class JetlinkLayoutMici(NavScroller):
     self.sync_status()
 
   def sync_status(self) -> None:
-    """The cards from the snapshot, only when the snapshot changes; the link button from the picker's memory."""
+    """The cards from the snapshot, only when the snapshot changes; the link button from the picker's memory, which
+    follows a JetlinkLink change the snapshot shows."""
     if self.picker is None:
       return
+    snap = jetlink_ui.cache().get()
+    self.picker.follow(snap.link)
     label = tr(LINK_LABELS[self.picker.selected])
     if label != self._link_btn.value:
       self._link_btn.set_value(label)
-    snap = jetlink_ui.cache().get()
     if snap is self._shown:
       return
     self._shown = snap
