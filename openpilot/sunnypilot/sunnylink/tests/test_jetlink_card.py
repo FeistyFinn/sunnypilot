@@ -114,8 +114,8 @@ class TestTheLine(CardTestCase):
     self.assertEqual(run.stdout.strip().splitlines()[-2:], [repr(OFF_LINE), '[]'])
 
   def test_the_live_line(self):
-    text = self.live(status(), counts={'handovers': 2, 'drops': 0, 'lags': 3})
-    self.assertEqual(text, SEP.join(["active", "iOS over USB", "Big Model 2", "last drive: hand-backs 2, drops 0, lags 3"]))
+    text = self.live(status(), counts={'drops': 1, 'lags': 2})
+    self.assertEqual(text, SEP.join(["active", "iOS over USB", "Big Model 2", "last drive: hand-backs 3 (drops 1, lags 2)"]))
     self.assert_shareable(text)
 
   def test_the_reason_and_any_address_in_it(self):
@@ -173,12 +173,25 @@ class TestTheModeldRecord(CardTestCase):
     self.addCleanup(patch.stop)
 
   def test_the_counters_are_jetlinks(self):
-    self.record.write_text(json.dumps({'pid': 1, 'stopping': True, 'handovers': 2, 'drops': 1, 'lags': 0, 'name': 'Big Model 2'}))
-    self.assertEqual(jetlink_card.last_drive(), {'handovers': 2, 'drops': 1, 'lags': 0})
+    self.record.write_text(json.dumps({'pid': 1, 'stopping': True, 'handovers': 3, 'drops': 1, 'lags': 0, 'name': 'Big Model 2'}))
+    self.assertEqual(jetlink_card.last_drive(), {'drops': 1, 'lags': 0})
+
+  def test_handovers_are_not_hand_backs(self):
+    # jetlink's `handovers` moves on every swap-in too, and twice on a lag's hand-back: a drive where the big model came
+    # up once and never handed back records 1, one lag's hand-back after that 3. Only drops + lags are hand-backs.
+    for handovers, drops, lags, expected in ((1, 0, 0, "hand-backs 0 (drops 0, lags 0)"), (3, 0, 1, "hand-backs 1 (drops 0, lags 1)"),
+                                             (2, 1, 0, "hand-backs 1 (drops 1, lags 0)")):
+      with self.subTest(handovers=handovers, drops=drops, lags=lags):
+        self.record.write_text(json.dumps({'pid': 1, 'stopping': True, 'handovers': handovers, 'drops': drops, 'lags': lags}))
+        with mock.patch.object(jetlink_adapter, 'link_on', return_value=True), \
+             mock.patch.object(jetlink_adapter, 'status', return_value=status()), \
+             mock.patch.object(jetlink_adapter, 'reason', return_value=None):
+          text = card_text(self.params)
+        self.assertEqual(text, SEP.join(["active", "iOS over USB", "Big Model 2", f"last drive: {expected}"]))
 
   def test_no_record_or_one_without_counters(self):
     self.assertIsNone(jetlink_card.last_drive())
-    for record in ({'handovers': 2, 'drops': 1}, {'handovers': True, 'drops': 1, 'lags': 0}, ['not', 'a', 'record']):
+    for record in ({'handovers': 2, 'drops': 1}, {'drops': True, 'lags': 0}, {'drops': 1, 'lags': '0'}, ['not', 'a', 'record']):
       with self.subTest(record=record):
         self.record.write_text(json.dumps(record))
         self.assertIsNone(jetlink_card.last_drive())

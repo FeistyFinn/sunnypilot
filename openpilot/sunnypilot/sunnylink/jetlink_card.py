@@ -9,7 +9,7 @@ there, and sunnylinkd refuses every jetlink key (jetlink_adapter.REMOTE_BLOCKED)
 write while driving would hand the big model back. sunnylinkd's getParamsMetadata calls inject_jetlink_card() on
 every request, which replaces the row's static description with what the link is doing now:
 
-  phase · transport · model · last drive: hand-backs, drops, lags · reason
+  phase · transport · model · last drive: hand-backs (drops, lags) · reason
 
 taken from jetlink's status snapshot (files and params only, no link IO) and its modeld record. A link left off gets
 a fixed line and never imports jetlink. No address is ever shown: the iOS device link names its peer by IP, and this
@@ -32,8 +32,10 @@ LABELS = {'off': 'Off', 'usb': 'USB', 'ios': 'iOS device', 'wifi': 'Wi-Fi'}
 
 OFF_LINE = "Off. Turn it on in the comma 4's jetlink settings, while parked."
 
-# the counters jetlink's joining model keeps for a drive, by its modeld record's names, and how this line names them
-COUNTERS = (('handovers', 'hand-backs'), ('drops', 'drops'), ('lags', 'lags'))
+# a drive's hand-backs to the small model, by jetlink's modeld record names: each one counts in exactly one of these, a
+# lost link or a hand-back for lag (joining.py _demote). The record's `handovers` is not one: it also moves on every
+# swap-in, and twice on a lag's hand-back, so modeld can forgive that frame's drops; this line never shows it.
+COUNTERS = ('drops', 'lags')
 
 # no boundaries: a version string taken for an address loses a little text, an address missed would be shown
 _IPV4 = re.compile(r'\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?')
@@ -61,7 +63,7 @@ def last_drive() -> dict[str, int] | None:
   if record is None:
     return None
   counts: dict[str, int] = {}
-  for key, _ in COUNTERS:
+  for key in COUNTERS:
     value = record.get(key)
     if not isinstance(value, int) or isinstance(value, bool):
       return None
@@ -99,7 +101,7 @@ def card_text(params: Params | None = None) -> str:
   except Exception:
     counts = None
   if counts is not None:
-    parts.append("last drive: " + ", ".join(f"{name} {counts[key]}" for key, name in COUNTERS))
+    parts.append(f"last drive: hand-backs {sum(counts.values())} (" + ", ".join(f"{key} {counts[key]}" for key in COUNTERS) + ")")
   parts.append(jetlink_adapter.reason())
   return no_address(SEP.join(str(p) for p in parts if p))[:MAX_LEN]
 
