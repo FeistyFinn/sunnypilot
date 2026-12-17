@@ -18,17 +18,28 @@ which the public mirror strips). Shape (keys starting "_" are ignored):
    "devices": {"<name>": {"label": str, "model": "comma mici", "device_type": "mici", "dongle_id": str,
                           "hostname": str, "ssh_alias": str, "hosts": {"wifi": str},
                           "log_root": str, "retired": bool, "disable_updates": bool, "ui": "mici" | "big",
-                          "panda_hw": str, "panda_fw": str, "agnos_target": str}}}
+                          "panda_hw": str, "panda_fw": str, "agnos_target": str,
+                          "param_guards": [{"param": str, "warn": [str], "refuse": [str], "home_cidr": str, "why": str}]}}}
 A "retired" device keeps its log_root (its historical routes stay readable) but nothing may target it.
 
 The identity guard: PROBE_CMD is a read-only remote probe (devicetree model, DongleId, DisableUpdates,
-IsOffroad, whether openpilot's manager runs, hostname, git origin, /VERSION). Its output is checked against the
-profile before any pull, param write, deploy or flash, so a stale VTB_DEVICE or a reused hotspot IP can never
-reach the wrong device. A hotspot IP is an address, not an identity.
+IsOffroad, whether openpilot's manager runs, hostname, git origin, /VERSION, wlan0's IPv4 address). Its output is
+checked against the profile before any pull, param write, deploy or flash, so a stale VTB_DEVICE or a reused hotspot
+IP can never reach the wrong device. A hotspot IP is an address, not an identity.
 
 IsOffroad is only as fresh as openpilot's manager: manager clears it at start and is its only writer, so while
 openpilot is down, still building or wedged the file holds the LAST session's value (usually "1"). The probe
 therefore also reports manager=1/0, and the check warns when IsOffroad=1 comes from a manager that is not running.
+
+Param guards: a profile may name params whose value says the device is in a state to be careful with, as
+"param_guards": [{"param": "<Name>", "warn": [values], "refuse": [values], "home_cidr": "<CIDR>", "why": "<text>"}].
+Names must match [A-Za-z0-9_]+ (they go into the remote shell command); values compare as the param file's text with
+surrounding whitespace stripped. probe_cmd(dev) appends one read-only "p.<Name>=<value>" line per guard to PROBE_CMD.
+The check then treats a "refuse" value as a problem and a "warn" value as a warning, worded "CLASH NOW" when wlan0's
+address is inside the guard's optional home_cidr (the value clashes with the network the device is on right now).
+`check --guard-fix <Name>` downgrades that one param's refusal to a warning, so the step that fixes the value can still
+pass the guard. A guarded param missing from the probe (a probe made for another profile) is a problem when the guard
+refuses anything, and a warning otherwise.
 
 CLI (runnable without PYTHONPATH):
   device_profile.py default                          # default profile name
@@ -36,20 +47,28 @@ CLI (runnable without PYTHONPATH):
   device_profile.py host <name> [hosts-key]          # ssh target (hosts.wifi by default); refuses retired devices
   device_profile.py root <name>                      # expanded local log root
   device_profile.py roots [--device NAME] [--json]   # "<name><TAB><root>" per line, default device first
-  device_profile.py probe-cmd                        # the read-only identity probe to run over ssh
-  device_profile.py check <name> [--offroad]         # stdin = probe output; exit 1 on any mismatch
+  device_profile.py probe-cmd [<name>]               # the read-only identity probe to run over ssh, with <name>'s
+                                                     #   param guards (default: $VTB_DEV, else the default profile)
+  device_profile.py check <name> [--offroad] [--guard-fix <Param>]...
+                                                     # stdin = probe output; exit 1 on any problem
 """
 from __future__ import annotations
 
 import glob
+import ipaddress
 import json
 import os
+import re
 import sys
 
 PROFILE_ENV = "VTB_DEVICES_FILE"
+DEVICE_ENV = "VTB_DEV"                        # the profile name the shell helpers target (unset = the default profile)
 PROFILE_NAME = "vtb-devices.json"
 FALLBACK_NAME = "default"
 FALLBACK_ROOT = "~/.comma/media/0/realdata"   # openpilot's Paths.log_root on a PC; the historical single root
+PARAMS_DIR = "/data/params/d"                 # the device's params store
+GUARD_PREFIX = "p."                           # probe key of a guarded param: p.<Name>=<value>
+_GUARD_PARAM_RE = re.compile(r"[A-Za-z0-9_]+")  # fullmatch: `$` would also accept a trailing newline
 _REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", ".."))
 
 # Read-only remote probe. Never touches the git index (no status/diff), never decodes capnp.
@@ -72,8 +91,17 @@ _PROBE_FIELDS = (
   ("hostname", "hostname"),
   ("origin", "git -C /data/openpilot remote get-url origin 2>/dev/null"),
   ("agnos", "cat /VERSION 2>/dev/null"),
+  # wlan0's first IPv4 address with its prefix ("10.1.2.3/24"), empty without one. A param guard's home_cidr compares
+  # against it. `ip` only reads the interface table.
+  ("wlan0", "ip -4 -o addr show dev wlan0 2>/dev/null | awk '{print $4; exit}'"),
 )
-PROBE_CMD = "; ".join(f"printf '{k}=%s\\n' \"$({cmd})\"" for k, cmd in _PROBE_FIELDS)
+
+
+def _probe_field(key: str, cmd: str) -> str:
+  return f"printf '{key}=%s\\n' \"$({cmd})\""
+
+
+PROBE_CMD = "; ".join(_probe_field(k, cmd) for k, cmd in _PROBE_FIELDS)
 
 
 class ProfileError(Exception):
@@ -193,6 +221,61 @@ def by_dongle(dongle: str, cfg: dict | None = None) -> str | None:
 
 
 # --------------------------------------------------------------------------- identity guard
+def _guard_values(where: str, raw) -> tuple[str, ...]:
+  if raw is None:
+    return ()
+  if not isinstance(raw, list) or any(isinstance(v, bool) or not isinstance(v, (str, int)) for v in raw):
+    raise ProfileError(f"{where} must be a list of strings")
+  return tuple(str(v).strip() for v in raw)
+
+
+def param_guards(dev: dict) -> list[dict]:
+  """The profile's param_guards, validated: [{"param", "warn", "refuse", "home_cidr" (a network or None), "why"}].
+  A malformed entry raises ProfileError: a guard that silently stopped applying would hide the state it exists to flag,
+  and the name goes into a remote shell command."""
+  raw = dev.get("param_guards")
+  if raw is None:
+    return []
+  if not isinstance(raw, list):
+    raise ProfileError("param_guards must be a list")
+  guards: list[dict] = []
+  for i, entry in enumerate(raw):
+    where = f"param_guards[{i}]"
+    if not isinstance(entry, dict):
+      raise ProfileError(f"{where} must be an object")
+    param = entry.get("param")
+    if not isinstance(param, str) or not _GUARD_PARAM_RE.fullmatch(param):
+      raise ProfileError(f"{where}: param {param!r} must match {_GUARD_PARAM_RE.pattern}")
+    if any(g["param"] == param for g in guards):
+      raise ProfileError(f"{where}: {param} is guarded twice")
+    warn, refuse = _guard_values(f"{where}.warn", entry.get("warn")), _guard_values(f"{where}.refuse", entry.get("refuse"))
+    if not warn and not refuse:
+      raise ProfileError(f"{where}: {param} has no warn or refuse values")
+    if set(warn) & set(refuse):
+      raise ProfileError(f"{where}: {param} lists {sorted(set(warn) & set(refuse))} as both warn and refuse")
+    cidr = entry.get("home_cidr")
+    home = None
+    if cidr is not None:
+      try:
+        if not isinstance(cidr, str):          # ip_network(24) would quietly mean 0.0.0.24/32
+          raise ValueError("not a string")
+        home = ipaddress.ip_network(cidr, strict=False)
+      except ValueError as e:
+        raise ProfileError(f"{where}: home_cidr {cidr!r} is not a network: {e}") from e
+    why = entry.get("why") or ""
+    if not isinstance(why, str):
+      raise ProfileError(f"{where}: why must be a string")
+    guards.append({"param": param, "warn": warn, "refuse": refuse, "home_cidr": home, "why": why})
+  return guards
+
+
+def probe_cmd(dev: dict | None = None) -> str:
+  """PROBE_CMD plus a read-only "p.<Name>=<value>" line for each param guard of `dev` (raises ProfileError on a
+  malformed guard, so an unvalidated name never reaches the shell)."""
+  extra = [_probe_field(GUARD_PREFIX + g["param"], f"cat {PARAMS_DIR}/{g['param']} 2>/dev/null") for g in param_guards(dev or {})]
+  return "; ".join([PROBE_CMD, *extra])
+
+
 def parse_probe(text: str) -> dict[str, str]:
   """PROBE_CMD output ("key=value" lines) -> dict. Unknown/blank lines are ignored."""
   out: dict[str, str] = {}
@@ -203,8 +286,57 @@ def parse_probe(text: str) -> dict[str, str]:
   return out
 
 
-def identity_check(dev: dict, probe: dict[str, str], require_offroad: bool = False) -> tuple[list[str], list[str]]:
-  """(problems, warnings) for a probe against one profile. Any problem means: do NOT act on this device."""
+def _wlan0(probe: dict[str, str]) -> tuple[ipaddress.IPv4Interface | ipaddress.IPv6Interface | None, str]:
+  """(wlan0's address or None, how to name it in a message)."""
+  if "wlan0" not in probe:
+    return None, "not probed"
+  if not probe["wlan0"]:
+    return None, "without an IPv4 address"
+  try:
+    addr = ipaddress.ip_interface(probe["wlan0"])
+  except ValueError:
+    return None, f"unreadable ({probe['wlan0']!r})"
+  return addr, str(addr)
+
+
+def guard_check(dev: dict, probe: dict[str, str], guard_fix=()) -> tuple[list[str], list[str]]:
+  """(problems, warnings) from the profile's param guards (see the module docstring)."""
+  problems: list[str] = []
+  warnings: list[str] = []
+  try:
+    guards = param_guards(dev)
+  except ProfileError as e:
+    return [f"{e} -- refusing until the profile is fixed"], warnings
+  fixing = set(guard_fix)
+  for name in sorted(fixing - {g["param"] for g in guards}):
+    warnings.append(f"--guard-fix {name}: this profile guards no such param, so there is nothing to downgrade")
+  wlan, wlan_text = _wlan0(probe)
+  for g in guards:
+    param, home = g["param"], g["home_cidr"]
+    why = f" -- {g['why']}" if g["why"] else ""
+    value = probe.get(GUARD_PREFIX + param)
+    if value is None:
+      msg = f"{param} is guarded but was not probed (a probe made for another profile? run `probe-cmd <name>` for this one){why}"
+      (problems if g["refuse"] and param not in fixing else warnings).append(msg)
+    elif value in g["refuse"]:
+      msg = f"{param}={value!r} is a refused value{why}"
+      if param in fixing:
+        warnings.append(f"{msg} (allowed by --guard-fix {param}, so the step that fixes it can run)")
+      else:
+        problems.append(f"{msg}. Fix it first; pass --guard-fix {param} only to the step that fixes it")
+    elif value in g["warn"]:
+      if home is not None and wlan is not None and wlan.ip in home:
+        warnings.append(f"CLASH NOW: {param}={value!r} while wlan0 ({wlan_text}) is inside home_cidr {home}{why}")
+      elif home is not None:
+        warnings.append(f"{param}={value!r}{why} (it clashes while wlan0 is inside home_cidr {home}; wlan0 is {wlan_text})")
+      else:
+        warnings.append(f"{param}={value!r}{why}")
+  return problems, warnings
+
+
+def identity_check(dev: dict, probe: dict[str, str], require_offroad: bool = False, guard_fix=()) -> tuple[list[str], list[str]]:
+  """(problems, warnings) for a probe against one profile. Any problem means: do NOT act on this device.
+  guard_fix: param names whose guard refusal is downgraded to a warning (the step that fixes the value)."""
   problems: list[str] = []
   warnings: list[str] = []
   if dev.get("retired"):
@@ -247,7 +379,8 @@ def identity_check(dev: dict, probe: dict[str, str], require_offroad: bool = Fal
   want_host = dev.get("hostname")
   if want_host and probe.get("hostname") and probe["hostname"] != want_host:
     warnings.append(f"hostname is {probe['hostname']!r}, the profile records {want_host!r}")
-  return problems, warnings
+  guard_problems, guard_warnings = guard_check(dev, probe, guard_fix)
+  return problems + guard_problems, warnings + guard_warnings
 
 
 def _print_roots(args: list[str]) -> int:
@@ -262,6 +395,34 @@ def _print_roots(args: list[str]) -> int:
     for n, r in roots.items():
       print(f"{n}\t{r}")
   return 0
+
+
+def _probe_cmd_for(name: str | None) -> str:
+  """The probe for `name` (default: $VTB_DEV, else the default profile). Never fails: callers run
+  `ssh host "$(device_profile.py probe-cmd)"`, and an empty command there opens a remote login shell instead of probing.
+  On a profile error it prints the probe without param guards; `check` then flags the guards it could not read."""
+  try:
+    return probe_cmd(device(name or os.environ.get(DEVICE_ENV) or None))
+  except ProfileError as e:
+    print(f"device_profile: {e} -- printing the probe without param guards", file=sys.stderr)
+    return PROBE_CMD
+
+
+def _check_args(args: list[str]) -> tuple[bool, list[str]] | None:
+  """check's options after <name>: (--offroad given, --guard-fix params), or None on anything else. Strict on purpose:
+  a mistyped --offroad that was ignored would let a guarded step run while the car is onroad."""
+  offroad, fix = False, []
+  i = 0
+  while i < len(args):
+    if args[i] == "--offroad":
+      offroad = True
+    elif args[i] == "--guard-fix" and i + 1 < len(args) and _GUARD_PARAM_RE.fullmatch(args[i + 1]):
+      fix.append(args[i + 1])
+      i += 1
+    else:
+      return None
+    i += 1
+  return offroad, fix
 
 
 def _main(argv: list[str]) -> int:
@@ -286,13 +447,13 @@ def _main(argv: list[str]) -> int:
       print(r)
     elif cmd == "roots":
       return _print_roots(args)
-    elif cmd == "probe-cmd":
-      print(PROBE_CMD)
-    elif cmd == "check" and args:
+    elif cmd == "probe-cmd" and len(args) <= 1:
+      print(_probe_cmd_for(args[0] if args else None))
+    elif cmd == "check" and args and (opts := _check_args(args[1:])) is not None:
       name = args[0]
       dev = device(name)
       probe = parse_probe(sys.stdin.read())
-      problems, warnings = identity_check(dev, probe, require_offroad="--offroad" in args)
+      problems, warnings = identity_check(dev, probe, require_offroad=opts[0], guard_fix=opts[1])
       for w in warnings:
         print(f"  warn: {w}", file=sys.stderr)
       if problems:
@@ -301,13 +462,15 @@ def _main(argv: list[str]) -> int:
           print(f"  - {p}", file=sys.stderr)
         return 1
       dongle = "dongle ok" if dev.get("dongle_id") else "dongle not on file"
+      guarded = "".join(f" {g['param']}={probe.get(GUARD_PREFIX + g['param'], '?') or '-'}" for g in param_guards(dev))
       print(f"✓ {name} ({dev.get('label', name)}): model={probe.get('model')!r} {dongle} " +
             f"DisableUpdates={probe.get('disable_updates') or '-'} offroad={probe.get('offroad') or '-'} " +
             f"manager={probe.get('manager') or '?'} " +
-            f"AGNOS={probe.get('agnos') or '?'} origin={probe.get('origin') or '?'}")
+            f"AGNOS={probe.get('agnos') or '?'} origin={probe.get('origin') or '?'}" + guarded)
     else:
       print("usage: device_profile.py {default | get <name> <field> | host <name> [key] | root <name> | " +
-            "roots [--device NAME] [--json] | probe-cmd | check <name> [--offroad]}", file=sys.stderr)
+            "roots [--device NAME] [--json] | probe-cmd [<name>] | check <name> [--offroad] [--guard-fix <Param>]...}",
+            file=sys.stderr)
       return 2
   except ProfileError as e:
     print(f"device_profile: {e}", file=sys.stderr)
