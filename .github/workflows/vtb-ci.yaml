@@ -8,7 +8,8 @@
 # panda firmware build + panda MISRA, and the jetlink seam (no build). A push to
 # the PRIVATE repo runs lint, tesla_safety and jetlink_seam; unit_tests,
 # opendbc_gates and panda_build run on pull_request, workflow_dispatch and every
-# push to the PUBLIC repo.
+# push to the PUBLIC repo. A push that touches only paths-ignore'd paths
+# (notes/**, wiki/**, **/*.md) starts no run at all, on either repo.
 #
 # The heavy/infra-bound jobs in tests.yaml (build release, build macOS,
 # UI report, process replay, simulator driving) need comma's self-hosted
