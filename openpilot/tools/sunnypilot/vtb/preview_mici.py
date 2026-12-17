@@ -1,26 +1,38 @@
 #!/usr/bin/env python3
 """
 Offscreen preview harness for the comma 4 (mici) VTB UI: the Tesla settings panel, the MADS screen-button
-picker, its Off slide-to-confirm, and the onroad VTB/MADS HUD strip in several coop states.
+picker, its Off slide-to-confirm, the onroad VTB/MADS HUD strip in several coop states, and jetlink's panel, link
+picker, iOS device confirm page and chestnut icon states (home footer and onroad slot).
 
 Everything runs against an isolated OPENPILOT_PREFIX params dir (seeded with a synthetic Tesla CarParams /
 CarParamsSP), so it never reads or writes this machine's real params. Run from anywhere:
     PYTHONPATH=$(pwd) .venv/bin/python openpilot/tools/sunnypilot/vtb/preview_mici.py
     WINDOWED=1 PYTHONPATH=$(pwd) .venv/bin/python openpilot/tools/sunnypilot/vtb/preview_mici.py   # live window
+    ... preview_mici.py --only jetlink --out /some/absolute/dir                                     # one group
 
-PNGs land in notes/preview/mici_*.png at the repo root (an absolute path: gui_app.init_window chdirs into the
-assets dir). raylib_nb's InitWindow segfaults intermittently on macOS; the launcher re-runs the render in a child
-process when that happens.
+PNGs land in notes/preview/mici_*.png at the repo root, or in --out (made absolute: gui_app.init_window chdirs into
+the assets dir). The jetlink shots need the jetlink package importable (the repo root's jetlink link). raylib_nb's
+InitWindow segfaults intermittently on macOS; the launcher re-runs the render in a child process when that happens.
 """
+import argparse
 import os
 import signal
 import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 OUT_DIR = REPO_ROOT / "notes" / "preview"
+GROUPS = ("tesla", "strip", "jetlink")
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+  parser = argparse.ArgumentParser(description="render the mici VTB UI previews")
+  parser.add_argument("--out", type=Path, default=OUT_DIR, help="directory for the PNGs")
+  parser.add_argument("--only", choices=GROUPS, action="append", help="render only these groups (repeatable)")
+  return parser.parse_args(argv)
 CHILD_ENV = "VTB_PREVIEW_MICI_CHILD"
 SEGFAULT_RETRIES = 5
 
@@ -119,7 +131,7 @@ def seed_car_params(params: Params, cp_sp_flags: int) -> None:
 
 
 def save(name: str) -> None:
-  out = OUT_DIR / f"mici_{name}.png"
+  out = OUT_DIR / f"mici_{name}.png"  # main() points OUT_DIR at --out
   # raylib_nb has no take_screenshot; the CPU mirror of the framebuffer is RGBA with rows bottom-up.
   Image.fromarray(np.flipud(rl.cpu.screen()), "RGBA").save(out)
   print(f"wrote {out}")
@@ -192,7 +204,7 @@ def preview_settings(params: Params) -> None:
   save("off_confirm")
 
 
-def preview_settings_button(params: Params) -> None:
+def preview_settings_button(params: Params, buttons: tuple[str, ...] = ("tesla",)) -> None:
   # Best effort: the full SP settings layout builds every upstream panel (network, device, ...).
   try:
     from openpilot.selfdrive.ui.sunnypilot.mici.layouts.settings import SettingsLayoutSP
@@ -201,8 +213,9 @@ def preview_settings_button(params: Params) -> None:
     print(f"skipping settings-row shot: {type(e).__name__}: {e}")
     return
   show_nav(settings)
-  scroll_to_item(settings, settings.tesla_btn)
-  save("settings_tesla_button")
+  for name in buttons:
+    scroll_to_item(settings, getattr(settings, f"{name}_btn"))
+    save(f"settings_{name}_button")
 
 
 # ---- onroad strip --------------------------------------------------------------------------------------------------
@@ -300,16 +313,217 @@ def preview_strip(params: Params) -> None:
     save(f"strip_{name}")
 
 
+# ---- jetlink -------------------------------------------------------------------------------------------------------
+
+def jetlink_status(**kw):
+  """jetlink's real Status: a USB link on, a host there, its picked model built, nothing in progress."""
+  from jetlink.openpilot.status import Status
+  fields: dict[str, Any] = {"enabled": True, "mode": "usb", "transport": "USB", "present": True, "port": "host", "ready": True, "reason": None,
+            "progress": None, "model": "big model", "default_model": "big model"}
+  fields.update(kw)
+  return Status(**fields)
+
+
+class FixedJetlinkCache:
+  """jetlink_ui's cache, holding one snapshot: no thread."""
+  def __init__(self, snapshot):
+    self.snapshot = snapshot
+
+  def start(self) -> None:
+    pass
+
+  def get(self):
+    return self.snapshot
+
+
+def jetlink_snapshot(params: Params, link: int, status=None, reason: str | None = None, reverted: bool = False):
+  """jetlink_ui.read_snapshot, the real read, over a given jetlink Status and reason (the adapter's two calls)."""
+  from openpilot.selfdrive.ui.sunnypilot import jetlink_ui
+  from openpilot.sunnypilot import jetlink_adapter
+  params.put("JetlinkLink", link, block=True)
+  if reverted:
+    params.put(jetlink_ui.REVERTED_ALERT, {"text": "", "severity": 0}, block=True)
+  else:
+    params.remove(jetlink_ui.REVERTED_ALERT)
+  saved = {"status": jetlink_adapter.status, "reason": jetlink_adapter.reason}
+  vars(jetlink_adapter).update(status=lambda: status, reason=lambda: reason)
+  try:
+    return jetlink_ui.read_snapshot(params)
+  finally:
+    vars(jetlink_adapter).update(saved)
+
+
+def jetlink_messages(big: bool) -> dict:
+  msgs = strip_messages(SHADOW)
+  evt, md = _reader("modelV2")
+  md.big = big
+  msgs["modelV2"] = evt.as_reader().modelV2
+  return msgs
+
+
+def jetlink_frame_state(snapshot, started: bool, big: bool, started_time: float) -> None:
+  """ui_state as UIState.update leaves it, with this snapshot in jetlink_ui's cache: UIStateSP maps it onto the
+  chestnut icon."""
+  from openpilot.selfdrive.ui.sunnypilot import jetlink_ui
+  from openpilot.selfdrive.ui.sunnypilot.ui_state import UIStateSP
+  from openpilot.selfdrive.ui.ui_state import ChestnutState
+  jetlink_ui.set_cache(FixedJetlinkCache(snapshot))  # ty: ignore[invalid-argument-type]
+  ui_state.sm = FakeSubMaster(jetlink_messages(big))  # ty: ignore[invalid-assignment]
+  ui_state.started, ui_state.started_time = started, started_time
+  ui_state.status = UIStatus.ENGAGED if started else UIStatus.DISENGAGED
+  ui_state.usb_connected, ui_state.usb_unknown = True, True  # the host enumerates nothing: the link clears it
+  ui_state.chestnut_state = ChestnutState.DISCONNECTED       # upstream's own answer without a chestnut
+  UIStateSP._update_jetlink(ui_state)
+
+
+def preview_jetlink(params: Params) -> None:
+  from openpilot.selfdrive.ui.mici.widgets.dialog import BigDialog
+  from openpilot.selfdrive.ui.sunnypilot import jetlink_ui
+  from openpilot.selfdrive.ui.sunnypilot.jetlink_ui import IOS, OFF, USB, WIFI
+  from openpilot.selfdrive.ui.sunnypilot.mici.layouts import jetlink
+  from openpilot.sunnypilot import jetlink_adapter
+
+  rect = rl.Rectangle(0, 0, gui_app.width, gui_app.height)
+  previous_cache = jetlink_ui.set_cache(None)
+  ui_state.started = False
+  try:
+    # the panel on another device: no picker
+    jetlink_adapter._device_model = ""
+    panel = jetlink.JetlinkLayoutMici(params, clash=lambda: False)
+    show_nav(panel)
+    draw_frames(lambda: panel.render(rect))
+    save("jetlink_panel_other_device")
+
+    jetlink_adapter._device_model = jetlink_adapter.SUPPORTED_MODEL
+    panel_scenarios = {
+      "off": (OFF, None, None, False),
+      "wifi_stored": (WIFI, None, None, False),
+      "not_installed": (USB, None, None, False),
+      "usb_preparing": (USB, jetlink_status(ready=False, progress={"stage": "build", "frac": 0.4}), None, False),
+      "usb_ready": (USB, jetlink_status(), None, False),
+      "ios_waiting": (IOS, jetlink_status(mode="ios", transport="iOS over USB", running="ready"), None, False),
+      "ios_driving": (IOS, jetlink_status(mode="ios", transport="iOS over USB", running="running", active=True), None, False),
+      "custom_model": (USB, jetlink_status(), jetlink_adapter.CUSTOM_MODEL, False),
+      "reverted": (USB, jetlink_status(), None, True),
+    }
+    for name, (link, status, reason, reverted) in panel_scenarios.items():
+      jetlink_ui.set_cache(FixedJetlinkCache(jetlink_snapshot(params, link, status, reason, reverted)))  # ty: ignore[invalid-argument-type]
+      panel = jetlink.JetlinkLayoutMici(params, clash=lambda: False)
+      show_nav(panel)
+      draw_frames(lambda panel=panel: panel.render(rect), 2)  # the cards follow the snapshot on the first frames
+      tags = {id(panel._status_card): "card", id(panel._link_btn): "link", id(panel._note_card): "note", id(panel._model_card): "model"}
+      for item in [item for item in panel._scroller.items if item.is_visible]:
+        scroll_to_item(panel, item)
+        save(f"jetlink_panel_{name}_{tags[id(item)]}")
+
+    ui_state.started = True  # onroad: the link button greys out
+    scroll_to_item(panel, panel._link_btn)
+    save("jetlink_panel_onroad_locked")
+    ui_state.started = False
+
+    params.put("JetlinkLink", USB, block=True)
+    picker = jetlink.JetlinkLinkPickerMici(params, clash=lambda: False)
+    show_nav(picker)
+    for item, tag in zip(picker._scroller.items, ("header", "off", "usb", "ios"), strict=True):
+      scroll_to_item(picker, item)
+      save(f"jetlink_picker_{tag}")
+
+    page = jetlink.IosLinkConfirmPage(lambda: None)  # what tapping iOS device pushes
+    show_nav(page)
+    for i, item in enumerate(page._scroller.items, start=1):
+      scroll_to_item(page, item)
+      save(f"jetlink_ios_confirm_{i}")
+
+    dlg = BigDialog(jetlink.tr(jetlink.CLASH_TITLE), jetlink.tr(jetlink.CLASH_TEXT))  # what a clashing Wi-Fi pushes
+    show_nav(dlg)
+    draw_frames(lambda: dlg.render(rect))
+    save("jetlink_clash")
+
+    preview_jetlink_icons(params)
+  finally:
+    jetlink_ui.set_cache(previous_cache)
+    ui_state.started = False
+
+
+def preview_jetlink_icons(params: Params) -> None:
+  """Each icon state, on the home footer and in the onroad model-source slot (next to the VTB strip)."""
+  from openpilot.selfdrive.ui.mici.onroad import SIDE_PANEL_WIDTH
+  from openpilot.selfdrive.ui.sunnypilot.jetlink_ui import USB
+  from openpilot.selfdrive.ui.sunnypilot.mici.layouts.home import MiciHomeLayoutSP
+  from openpilot.selfdrive.ui.sunnypilot.mici.onroad.hud_renderer import HudRendererSP
+  from openpilot.sunnypilot import jetlink_adapter
+
+  rect = rl.Rectangle(0, 0, gui_app.width, gui_app.height)
+  # (Status, reason, started, modelV2.big, a big-model frame first)
+  icon_scenarios = {
+    "no_host": (jetlink_status(present=False), None, False, False, False),
+    "preparing": (jetlink_status(ready=False, progress={"stage": "build", "frac": 0.4}), None, False, False, False),
+    "ready": (jetlink_status(), None, False, False, False),
+    "unavailable": (jetlink_status(), jetlink_adapter.CUSTOM_MODEL, False, False, False),
+    "joining": (jetlink_status(running="joining"), None, True, False, False),
+    "waiting": (jetlink_status(running="ready"), None, True, False, False),
+    "driving": (jetlink_status(running="running", active=True), None, True, True, False),
+    "handed_back": (jetlink_status(present=False), None, True, False, True),
+  }
+
+  home = MiciHomeLayoutSP()
+  home._wake_pending, home._wake_start = False, None  # no greeting animation in the shots
+  for i, (name, (status, reason, started, big, big_first)) in enumerate(icon_scenarios.items()):
+    snapshot = jetlink_snapshot(params, USB, status, reason)
+    if big_first:
+      jetlink_frame_state(jetlink_snapshot(params, USB, jetlink_status(running="running", active=True)), started, True, 100.0 + i)
+    jetlink_frame_state(snapshot, started, big, 100.0 + i)
+    print(f"jetlink icon {name}: chestnut_state={ui_state.chestnut_state.value} waiting={ui_state.jetlink_waiting}")
+    draw_frames(lambda: home.render(rect), 30)
+    save(f"jetlink_home_{name}")
+
+  seed_car_params(params, TeslaFlagsSP.HAS_VEHICLE_BUS | TeslaFlagsSP.COOP_STEERING | TeslaFlagsSP.MADS_SCREEN_BUTTON_5_FINGER)
+  params.put_bool("TeslaVtbHud", True, block=True)
+  ui_state._started_frame = 0
+  vars(rl).update(get_frame_time=lambda: 0.0)
+  content = rl.Rectangle(SIDE_PANEL_WIDTH, 0, gui_app.width - SIDE_PANEL_WIDTH, gui_app.height)
+  fade = gui_app.texture("icons_mici/onroad/onroad_fade.png")
+  for i, (name, (status, reason, started, big, big_first)) in enumerate(icon_scenarios.items()):
+    if not started:
+      continue
+    hud = HudRendererSP()
+    snapshot = jetlink_snapshot(params, USB, status, reason)
+
+    def frame(hud=hud, snapshot=snapshot, big=big, i=i):
+      jetlink_frame_state(snapshot, True, big, 200.0 + i)
+      rl.draw_rectangle_gradient_v(int(content.x), int(content.y), int(content.width), int(content.height),
+                                   rl.Color(92, 104, 112, 255), rl.Color(52, 56, 60, 255))  # stand-in road scene
+      rl.draw_texture_ex(fade, rl.Vector2(content.x, content.y), 0.0, 1.0, rl.WHITE)
+      hud.render(content)
+      hud.render_steering_wheel(rl.Rectangle(0, 0, SIDE_PANEL_WIDTH, gui_app.height))
+
+    if big_first:
+      big_snapshot = jetlink_snapshot(params, USB, jetlink_status(running="running", active=True))
+      draw_frames(lambda hud=hud, s=big_snapshot, i=i: (jetlink_frame_state(s, True, True, 200.0 + i), hud.render(content)), 2)
+    draw_frames(frame, 40)
+    save(f"jetlink_onroad_{name}")
+
+
 def main() -> int:
+  global OUT_DIR
+  args = parse_args(sys.argv[1:])
+  OUT_DIR = args.out.resolve()
+  groups = set(args.only or GROUPS)
   OUT_DIR.mkdir(parents=True, exist_ok=True)
   gui_app.init_window("vtb mici preview")
   device._awake = True
   ui_state.is_metric = False
   params = Params()
+  ui_state.update_params()  # every field a panel reads, whichever group renders first
   try:
-    preview_settings(params)
-    preview_settings_button(params)
-    preview_strip(params)
+    if "tesla" in groups:
+      preview_settings(params)
+    if groups & {"tesla", "jetlink"}:
+      preview_settings_button(params, tuple(b for b, g in (("tesla", "tesla"), ("jetlink", "jetlink")) if g in groups))
+    if "strip" in groups:
+      preview_strip(params)
+    if "jetlink" in groups:
+      preview_jetlink(params)
   finally:
     gui_app.close()
     _PREFIX.__exit__(None, None, None)
