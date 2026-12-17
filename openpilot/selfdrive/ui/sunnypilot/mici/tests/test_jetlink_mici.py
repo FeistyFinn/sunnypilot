@@ -176,7 +176,7 @@ class TestIosDeviceLink(JetlinkMiciTestCase):
   def test_the_confirm_page_says_what_the_link_does(self):
     texts = " ".join(f"{getattr(w, 'text', '')} {getattr(w, 'value', '')}" for w in self.tap_ios()._scroller.items).lower()
     for words in ("on screen", "private network", "back to usb", "disengages"):
-      self.assertIn(words, texts)
+      self.assertTrue(words in texts, texts)
 
   def test_confirming_writes_ios_and_answers_the_revert_note(self):
     self.assertIsNotNone(self.params.get(REVERTED_ALERT))
@@ -281,7 +281,8 @@ class TestPanel(JetlinkMiciTestCase):
     self.assertEqual(set(jetlink.PHASE_LABELS), set(PHASES))
 
   def test_the_revert_note(self):
-    self.assertIn("switched to usb", self.show(self.running(status(), reverted=True))[2])
+    note = self.show(self.running(status(), reverted=True))[2]
+    self.assertTrue("switched to usb" in note, note)
 
   def test_never_an_address(self):
     peer = INSIDE
@@ -303,7 +304,7 @@ class TestPanel(JetlinkMiciTestCase):
       panel = JetlinkLayoutMici(self.params, clash=self.clash)
     self.assertIsNone(panel.picker)
     self.assertEqual(len(panel._scroller.items), 1)
-    self.assertIn("comma 4 only", panel._status_card.value)
+    self.assertTrue("comma 4 only" in panel._status_card.value, panel._status_card.value)
     panel.show_event()
     panel.sync_status()
 
@@ -328,8 +329,8 @@ class TestUpstreamSeams(unittest.TestCase):
 
   def test_the_settings_button_sits_right_after_models_by_identity(self):
     src = (UI_DIR / "sunnypilot" / "mici" / "layouts" / "settings.py").read_text()
-    self.assertIn("items.insert(items.index(models_btn) + 1, self.jetlink_btn)", src)
-    self.assertIn("self.jetlink_btn.set_visible(jetlink_offered)", src)
+    self.assertTrue("items.insert(items.index(models_btn) + 1, self.jetlink_btn)" in src, src)
+    self.assertTrue("self.jetlink_btn.set_visible(jetlink_offered)" in src, src)
 
   def test_ui_state_runs_the_sp_hooks_after_upstreams_decisions(self):
     from openpilot.selfdrive.ui.ui_state import UIState
@@ -343,8 +344,9 @@ class TestUpstreamSeams(unittest.TestCase):
   def test_the_home_footer_and_the_hud_slot_call_what_we_override(self):
     from openpilot.selfdrive.ui.mici.layouts.home import MiciHomeLayout
     from openpilot.selfdrive.ui.mici.onroad.hud_renderer import HudRenderer
-    self.assertIn("self._set_chestnut_visibility()", inspect.getsource(MiciHomeLayout._render))
-    self.assertIn("self._draw_model_source(rect)", inspect.getsource(HudRenderer._render))
+    home_render, hud_render = inspect.getsource(MiciHomeLayout._render), inspect.getsource(HudRenderer._render)
+    self.assertTrue("self._set_chestnut_visibility()" in home_render, home_render)
+    self.assertTrue("self._draw_model_source(rect)" in hud_render, hud_render)
 
 
 class _Icon:

@@ -156,7 +156,7 @@ class TestReadSnapshot(_Restore):
     self.assertEqual(s.transport, 'iOS device')
     shown = {k: v for k, v in s._asdict().items() if k != 'status'}
     self.assertNotIn(PEER, repr(shown))
-    self.assertIn('no reply from', s.reason or '')
+    self.assertTrue('no reply from' in (s.reason or ''), s.reason)
 
   def test_the_revert_note(self):
     self.set_link(USB)

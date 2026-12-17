@@ -416,7 +416,7 @@ def preview_jetlink(params: Params) -> None:
         scroll_to_item(panel, item)
         save(f"jetlink_panel_{name}_{tags[id(item)]}")
 
-    ui_state.started = True  # onroad: the link button greys out
+    ui_state.started = True  # onroad: the link button is disabled
     scroll_to_item(panel, panel._link_btn)
     save("jetlink_panel_onroad_locked")
     ui_state.started = False
