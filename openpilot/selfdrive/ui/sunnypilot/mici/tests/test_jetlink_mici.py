@@ -291,7 +291,7 @@ class TestPanel(JetlinkMiciTestCase):
 
   def test_cards(self):
     self.assertEqual(self.show(LINK_OFF), ("off", "the small model drives", "", ""))
-    self.assertEqual(self.show(Snapshot(link=WIFI)), ("off", "the wi-fi link is not supported", "", ""))
+    self.assertEqual(self.show(Snapshot(link=WIFI)), ("off", "the Wi-Fi link is not supported", "", ""))
     self.assertEqual(self.show(Snapshot(link=USB)), ("unavailable", "usb", jetlink.NOT_INSTALLED_TEXT, ""))
     self.assertEqual(self.show(Snapshot(link=USB, reason="jetlink package too old for this build"))[2], "jetlink package too old for this build")
     self.assertEqual(self.show(self.running(status())), ("ready", "usb, host connected", "", "big model a"))
@@ -312,7 +312,7 @@ class TestPanel(JetlinkMiciTestCase):
     # title of one line, two lines of text under a title, four without one. A longer text is cut off on the device
     for title in (*jetlink.PHASE_LABELS.values(), jetlink.CLASH_TITLE, "unavailable", "big model"):
       self.assertLessEqual(len(title), 19, title)
-    for text in (jetlink.CLASH_TEXT, "the small model drives", "the wi-fi link is not supported", "iOS device, host connected"):
+    for text in (jetlink.CLASH_TEXT, "the small model drives", "the Wi-Fi link is not supported", "iOS device, host connected"):
       self.assertLessEqual(len(text), 46, text)
     for text in (jetlink.IOS_APP_TEXT, jetlink.IOS_NETWORK_TEXT, jetlink.IOS_REVERT_TEXT, jetlink.IOS_LOSS_TEXT, jetlink.DEVICE_ONLY_TEXT,
                  jetlink.WAITING_TEXT, jetlink.REVERTED_TEXT, jetlink.NOT_INSTALLED_TEXT, jetlink_adapter.CUSTOM_MODEL):
@@ -324,7 +324,7 @@ class TestPanel(JetlinkMiciTestCase):
 
   def test_the_revert_note(self):
     note = self.show(self.running(status(), reverted=True))[2]
-    self.assertTrue("switched to usb" in note, note)
+    self.assertTrue("switched to USB" in note, note)
 
   def test_never_an_address(self):
     peer = INSIDE

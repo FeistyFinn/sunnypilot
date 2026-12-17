@@ -44,19 +44,19 @@ LINK_LABELS = {
 
 OFFROAD_NOTE = "Park and turn the car off to change it."
 LINK_DESC = ("Runs openpilot's big driving model on a host plugged into this device's USB port: a Mac or other computer " +
-             "(usb), or a supported iOS device running the jetlink app (iOS device). The small model drives until the big " +
+             "(USB), or a supported iOS device running the jetlink app (iOS device). The small model drives until the big " +
              "one is ready. The link holds the USB port, so ADB is turned off. " + OFFROAD_NOTE)
 # A card (GreyBigButton) holds one line of title and two of text, or four lines of text alone, at about 23 characters
 # a line; longer text is cut off. The texts below are sized to that.
-CLASH_TITLE = "not on this wi-fi"
+CLASH_TITLE = "not on this Wi-Fi"
 CLASH_TEXT = "it uses the iOS device link's addresses"
 IOS_APP_TEXT = "Keep the jetlink app on screen and the iOS device unlocked while you drive."
 IOS_NETWORK_TEXT = "The iOS device link puts a small private network on the USB cable."
-IOS_REVERT_TEXT = "On a Wi-Fi that uses that network, the comma switches back to usb while parked."
+IOS_REVERT_TEXT = "On a Wi-Fi using that network, the comma 4 switches back to USB while parked."
 IOS_LOSS_TEXT = "If the link drops while engaged, sunnypilot alerts and disengages."
-DEVICE_ONLY_TEXT = "jetlink runs on the comma 4 only in this build."
+DEVICE_ONLY_TEXT = "jetlink runs on the comma 4 only in this build"
 WAITING_TEXT = "disengage fully to switch to the big model"
-REVERTED_TEXT = "switched to usb: this Wi-Fi uses the iOS device link's addresses"
+REVERTED_TEXT = "switched to USB: this Wi-Fi uses the iOS device link's addresses"
 NOT_INSTALLED_TEXT = "jetlink is not installed"
 
 # jetlink's Status.phase (jetlink.openpilot.status PHASES) -> the status card's title, one line; a phase jetlink adds
@@ -93,7 +93,7 @@ def status_lines(snap: Snapshot) -> tuple[str, str]:
   if snap.link == OFF:
     return tr("off"), tr("the small model drives")
   if snap.link == WIFI:
-    return tr("off"), tr("the wi-fi link is not supported")
+    return tr("off"), tr("the Wi-Fi link is not supported")
   label = tr(LINK_LABELS[snap.link])
   if snap.status is None:
     return tr("unavailable"), label
