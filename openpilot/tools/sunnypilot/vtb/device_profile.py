@@ -91,7 +91,7 @@ _PROBE_FIELDS = (
   ("hostname", "hostname"),
   ("origin", "git -C /data/openpilot remote get-url origin 2>/dev/null"),
   ("agnos", "cat /VERSION 2>/dev/null"),
-  # wlan0's first IPv4 address with its prefix ("10.1.2.3/24"), empty without one. A param guard's home_cidr compares
+  # wlan0's first IPv4 address with its prefix ("192.0.2.10/24"), empty without one. A param guard's home_cidr compares
   # against it. `ip` only reads the interface table.
   ("wlan0", "ip -4 -o addr show dev wlan0 2>/dev/null | awk '{print $4; exit}'"),
 )
