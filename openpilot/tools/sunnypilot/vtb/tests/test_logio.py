@@ -244,6 +244,28 @@ class TestLogioMultiRoot(OpenpilotTestCase):
     with self.assertRaises(SystemExit):                     # an unknown dongle falls back to every root
       logio.resolve_segments(f"ffffffffffffffff/{route}")
 
+  def test_group_routes_takes_dongle_qualified_names(self, tmp_path):
+    # the report workflows hand analyze_shadow (-> group_routes) the same <dongle>/<route> form live_watch and the fit
+    # resolve: it must select that route in the owning profile's root, not report "no rlog.zst found"
+    roots = self._profile(tmp_path, dongles={"new": "0123456789abcdef", "old": "fedcba9876543210"})
+    route = "abcdef12--0123456789"
+    new = [os.path.join(_build_route(roots["new"], route=route), "rlog.zst")]
+    old = [os.path.join(_build_route(roots["old"], route=route), "rlog.zst")]
+    for sep in "/|_":
+      assert logio.group_routes(routes_filter=[f"fedcba9876543210{sep}{route}"]) == {route: old}
+    assert logio.group_routes(routes_filter=[f"0123456789abcdef/{route}"]) == {route: new}
+    assert shadow.find_routes(None, [f"fedcba9876543210/{route}"]) == {route: old}
+    with self.assertRaises(SystemExit):                     # bare: under both roots
+      logio.group_routes(routes_filter=[route])
+    with self.assertRaises(SystemExit):                     # an unknown dongle searches every root, like resolve_segments
+      logio.group_routes(routes_filter=[f"ffffffffffffffff/{route}"])
+    # an explicit --device or root still decides where to look
+    assert logio.group_routes(routes_filter=[f"fedcba9876543210/{route}"], device="new") == {route: new}
+    assert logio.group_routes(roots=(str(roots["new"]),), routes_filter=[f"fedcba9876543210/{route}"]) == {route: new}
+    # a filter on one route leaves the other routes out
+    _build_route(roots["old"], route="abcdef13--0123456789")
+    assert set(logio.group_routes(routes_filter=[f"fedcba9876543210/{route}"])) == {route}
+
   def test_route_provenance_stock_route(self, tmp_path, monkeypatch):
     roots = self._profile(tmp_path, types={"new": "mici", "old": "tizi"})
     seg = _build_route(roots["new"], route="vtbstk01--0123456789", extra=[_init_msg()], sp=False)
@@ -278,6 +300,30 @@ class TestLogioMultiRoot(OpenpilotTestCase):
     assert prov["device_type"] is None
     assert prov["software"] == "unknown"
     assert logio.route_provenance([]) == {}
+
+
+class TestShadowTable(OpenpilotTestCase):
+  """analyze_shadow --table: the compact per-route rows the consolidated report reads instead of the prose blocks."""
+
+  def test_rows_header_and_footer(self, tmp_path):
+    seg = _build_route(tmp_path, route="vtbtab01--0123456789")
+    r = shadow.analyze(shadow.load_route(logio.resolve_segments(seg)), "vtbtab01--0123456789")
+    r["device"] = None
+    idle = {"label": "vtbtab02--0123456789", "n": 0, "n_coop": 0, "n_shadow": 0, "n_comp_live": 0, "n_nudge": 0,
+            "guard_violations": 0, "guard_checked": 0, "j_used": [], "device": "c4"}
+    lines = shadow.table_lines([r, idle])
+    assert lines[0].split("\t") == list(shadow.TABLE_COLS)
+    assert lines[-1] == "rows: 2 of 2 routes (min_shadow=0)"
+    row = dict(zip(shadow.TABLE_COLS, lines[1].split("\t"), strict=True))
+    assert row["route"] == "vtbtab01--0123456789" and row["device"] == "-"
+    assert int(row["n_shadow"]) == r["n_shadow"] == 2
+    assert row["tauI_p95"] == f"{r['tauI_p95']:.4f}" and row["guard_violations"] == str(r["guard_violations"])
+    idle_row = dict(zip(shadow.TABLE_COLS, lines[2].split("\t"), strict=True))
+    assert idle_row["device"] == "c4" and idle_row["dur_min"] == "0.0000"
+    assert idle_row["tauI_max"] == idle_row["cf_delta_max"] == "-"   # no nudge / counterfactual frames: absent, not 0
+    # --min-shadow drops the idle route, and the footer still counts what was scanned
+    kept = shadow.table_lines([r, idle], min_shadow=1)
+    assert len(kept) == 3 and kept[-1] == "rows: 1 of 2 routes (min_shadow=1)"
 
 
 class TestOnCommaOffroadGuard(OpenpilotTestCase):

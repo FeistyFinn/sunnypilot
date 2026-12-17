@@ -130,21 +130,44 @@ def list_local_routes(roots=None, require_rlog: bool = True, device: str | None 
   return sorted(names)
 
 
+def _route_owner(route: str) -> tuple[str, str | None]:
+  """(bare route name, the profile owning its dongle) for `<16-hex dongle>[/|_]<route>`; (route, None) for a bare name
+  or a dongle no profile claims."""
+  m = _DONGLE_ROUTE_RE.match(route)
+  if not m:
+    return route, None
+  return m.group(2), device_profile.by_dongle(m.group(1))
+
+
 def group_routes(roots=None, routes_filter=None, device: str | None = None) -> dict[str, list[str]]:
   """{route: seg-sorted rlog paths} under the profile roots (or `roots`), optionally filtered to
-  `routes_filter`. A route name present under two roots raises (never merge two devices' segments)."""
+  `routes_filter`. A route name present under two roots raises (never merge two devices' segments).
+  A filter entry may be dongle-qualified (`<16-hex dongle>[/|_]<route>`, as resolve_segments takes): it selects
+  the bare route, and when neither `roots` nor a `device` narrows the search, only in the root of the profile
+  owning that dongle (an unknown dongle searches every root). Keys are always bare route names."""
+  wanted: dict[str, str | None] | None = None   # bare name -> the only profile to take it from (None = any root)
+  if routes_filter:
+    wanted = {}
+    for entry in routes_filter:
+      name, owner = _route_owner(entry)
+      if roots is not None or device not in (None, "all"):
+        owner = None                              # an explicit root / --device already narrows, as in resolve_segments
+      if name in wanted and wanted[name] != owner:
+        owner = None                              # named twice, differently: search every root (ambiguity still raises)
+      wanted[name] = owner
+  search = [(None, r) for r in roots] if roots is not None else list(profile_roots(device).items())
   out: dict[str, list[str]] = {}
-  owner: dict[str, str] = {}
-  for root in _roots(roots, device):
+  owner_root: dict[str, str] = {}
+  for dev, root in search:
     for seg in glob.glob(os.path.join(os.path.expanduser(root), "*--*--*")):
       rlog = os.path.join(seg, "rlog.zst")
       if not os.path.exists(rlog):
         continue
       name = os.path.basename(seg).rsplit("--", 1)[0]
-      if routes_filter and name not in routes_filter:
+      if wanted is not None and (name not in wanted or wanted[name] not in (None, dev)):
         continue
-      if owner.setdefault(name, root) != root:
-        raise SystemExit(f"ambiguous route {name!r}: present under {owner[name]} and {root} -- pass --device <name>")
+      if owner_root.setdefault(name, root) != root:
+        raise SystemExit(f"ambiguous route {name!r}: present under {owner_root[name]} and {root} -- pass --device <name>")
       out.setdefault(name, []).append(rlog)
   for name in out:
     out[name].sort(key=_seg_idx)
