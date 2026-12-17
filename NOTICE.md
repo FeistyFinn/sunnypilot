@@ -70,6 +70,8 @@ MIT grant, and the commits that added them say so:
 - `openpilot/selfdrive/selfdrived/selfdrived.py`: the lines that raise jetlink's swap events.
 - `openpilot/system/hardware/hardwared.py`: the two jetlink hardware lines.
 - `openpilot/system/manager/process_config.py`: the `jetlinkd` process entry.
+- `launch_chffrplus.sh`: the jetlink symlink and boot-hold lines, as jetlink's `docs/porting.md` and zoompilot place
+  them.
 - `openpilot/selfdrive/ui/sunnypilot/ui_state.py`, `openpilot/selfdrive/ui/sunnypilot/mici/layouts/home.py` and
   `openpilot/selfdrive/ui/sunnypilot/mici/onroad/hud_renderer.py`: the link status shown with the existing big-model
   icon, the unknown-USB-device warning cleared while the link holds the port, and the dimmed icon while a swap waits.

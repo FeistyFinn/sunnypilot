@@ -74,7 +74,8 @@ of it for the default driving model. With the setting off, the default, none of 
 - **Switching:** the small model drives until the big one is ready, and the switch happens only while nothing is
   engaged (as the driving model last saw it: an engagement in the same fraction of a second can still catch the switch,
   and is not disengaged for it). Disengage fully, MADS included, to switch, then wait out **Big Model Loading** until
-  **Big Model Ready** chimes. MADS turned on during the load waits paused, and resumes when the load ends.
+  **Big Model Ready** chimes. MADS turned on during the load waits paused, and resumes when the load ends, unless
+  something else also refuses it.
 - **Safety:** if the link drops or lags while openpilot **or MADS steering** is in control, this fork alerts **Big
   Model Link Lost** and disengages (a 3 s soft disable), then refuses to engage for a few seconds while the small model
   restarts. **During those 3 s the restarted small model is still steering, from an empty history: on a curve it can
