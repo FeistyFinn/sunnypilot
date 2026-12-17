@@ -360,6 +360,9 @@ struct OnroadEventSP @0xda96579883444c35 {
     e2eChime @23;
     laneChangeRoadEdge @24;
     bigModelReady @25;
+    # VTB DIVERGENCE: a fork-owned ordinal (jetlink: the big model's host link dropped). Keep it LAST; if upstream
+    # takes @26, renumber ours and record the old value (openpilot/sunnypilot/tests/test_vtb_cereal_ordinals.py)
+    bigModelLinkLost @26;
   }
 }
 
