@@ -88,7 +88,6 @@ def read_snapshot(params) -> Snapshot:
   link = read_link(params)
   if link not in RUN_MODES or not jetlink_adapter.link_on():
     return LINK_OFF if link == OFF else Snapshot(link=link)
-  from openpilot.sunnypilot.sunnylink.jetlink_card import no_address
   try:
     status = jetlink_adapter.status()
   except Exception:
@@ -101,10 +100,10 @@ def read_snapshot(params) -> Snapshot:
     reason = None
   reverted = params.get(REVERTED_ALERT) is not None
   if status is None:
-    return Snapshot(link=link, transport=TRANSPORTS[link], reason=no_address(reason) if reason else None, reverted=reverted)
+    return Snapshot(link=link, transport=TRANSPORTS[link], reason=jetlink_adapter.no_address(reason) if reason else None, reverted=reverted)
   holds_port = status.mode in jetlink_adapter.PORT_MODES and (bool(status.enabled) or status.reason is not None)
   return Snapshot(link=link, status=status, phase=str(status.phase), transport=TRANSPORTS[link], present=bool(status.present),
-                  model=model_text(status), reason=no_address(reason) if reason else None, running=status.running,
+                  model=model_text(status), reason=jetlink_adapter.no_address(reason) if reason else None, running=status.running,
                   active=bool(status.active), holds_port=holds_port, reverted=reverted)
 
 

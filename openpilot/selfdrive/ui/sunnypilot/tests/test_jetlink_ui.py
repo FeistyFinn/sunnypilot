@@ -10,6 +10,7 @@ means fails here. The "never imports jetlink" check runs in a fresh interpreter:
 another suite. Every process global a test changes (the cache singleton, ui_state's fields, the adapter's device
 model) is put back, and every thread started is joined.
 """
+import ast
 import ipaddress
 import itertools
 import json
@@ -18,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -302,6 +304,21 @@ with OpenpilotPrefix():
     self.assertEqual(result['link'], 0 if link == 'unset' else int(link))
     self.assertFalse(result['status'])
     self.assertEqual(result['jetlink'], [])
+
+
+class TestTheUiImportsNoSunnylink(unittest.TestCase):
+  def test_the_jetlink_ui_files_import_nothing_of_sunnylink(self):
+    # what the UI shows of the link (no_address() included) comes from the adapter, never sunnylinkd's card module
+    ui = ROOT / 'openpilot' / 'selfdrive' / 'ui' / 'sunnypilot'
+    for path in (ui / 'jetlink_ui.py', ui / 'mici' / 'layouts' / 'jetlink.py'):
+      found = []
+      for node in ast.walk(ast.parse(path.read_text())):
+        if isinstance(node, ast.ImportFrom):
+          found += [node.module or '', *(f"{node.module}.{alias.name}" for alias in node.names)]
+        elif isinstance(node, ast.Import):
+          found += [alias.name for alias in node.names]
+      self.assertTrue('openpilot.sunnypilot.jetlink_adapter' in found or 'openpilot.sunnypilot' in found, path.name)
+      self.assertEqual([name for name in found if 'sunnylink' in name], [], path.name)
 
 
 class _FakeCache:

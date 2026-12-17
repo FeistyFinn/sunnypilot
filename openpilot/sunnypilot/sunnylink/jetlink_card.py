@@ -17,8 +17,6 @@ text goes to sunnylink's servers. A fault leaves the row's static description in
 """
 from __future__ import annotations
 
-import re
-
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot import jetlink_adapter
@@ -36,18 +34,6 @@ OFF_LINE = "Off. Turn it on in the comma 4's jetlink settings, while parked."
 # lost link or a hand-back for lag (joining.py _demote). The record's `handovers` is not one: it also moves on every
 # swap-in, and twice on a lag's hand-back, so modeld can forgive that frame's drops; this line never shows it.
 COUNTERS = ('drops', 'lags')
-
-# no boundaries: a version string taken for an address loses a little text, an address missed would be shown
-_IPV4 = re.compile(r'\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?')
-_PARENS = re.compile(r'\s*\([^()]*\)')
-
-
-def no_address(text: str) -> str:
-  """`text` without an IPv4 address: a parenthesized one goes with its parentheses ('iOS over USB (<peer>)' reads
-  'iOS over USB'), any other becomes 'the host'."""
-  text = _PARENS.sub(lambda m: '' if _IPV4.search(m.group()) else m.group(), text)
-  return _IPV4.sub('the host', text)
-
 
 def _label(mode: int | None) -> str:
   if mode is not None and 0 <= mode < len(jetlink_adapter.MODES):
@@ -88,7 +74,7 @@ def card_text(params: Params | None = None) -> str:
     return OFF_LINE
   if not on:
     # set, but this build will not run it (the Wi-Fi link, another device): jetlink is never asked
-    return no_address(SEP.join(filter(None, (f"{_label(mode)}: not running", jetlink_adapter.reason()))))[:MAX_LEN]
+    return jetlink_adapter.no_address(SEP.join(filter(None, (f"{_label(mode)}: not running", jetlink_adapter.reason()))))[:MAX_LEN]
 
   status = jetlink_adapter.status()
   parts: list[str | None]
@@ -103,7 +89,7 @@ def card_text(params: Params | None = None) -> str:
   if counts is not None:
     parts.append(f"last drive: hand-backs {sum(counts.values())} (" + ", ".join(f"{key} {counts[key]}" for key in COUNTERS) + ")")
   parts.append(jetlink_adapter.reason())
-  return no_address(SEP.join(str(p) for p in parts if p))[:MAX_LEN]
+  return jetlink_adapter.no_address(SEP.join(str(p) for p in parts if p))[:MAX_LEN]
 
 
 def inject_jetlink_card(schema: dict) -> None:

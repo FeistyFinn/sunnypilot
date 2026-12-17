@@ -154,13 +154,6 @@ class TestTheLine(CardTestCase):
          mock.patch.object(jetlink_card, 'last_drive', side_effect=OSError("tmpfs gone")):
       self.assertEqual(card_text(self.params), SEP.join(["active", "iOS over USB", "Big Model 2"]))
 
-  def test_no_address(self):
-    peer = inside()
-    for text, expected in ((f"iOS over USB ({peer})", "iOS over USB"), (f"from {peer}:5599.", "from the host."),
-                           (f"at {peer}, then", "at the host, then"), ("Big Model (v2)", "Big Model (v2)")):
-      with self.subTest(text=text):
-        self.assertEqual(jetlink_card.no_address(text), expected)
-
 
 class TestTheModeldRecord(CardTestCase):
   def setUp(self):
