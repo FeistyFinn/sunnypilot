@@ -14,6 +14,10 @@ the arguments the hooks get, and the dropped-frame warmup restarted after a hand
 upstream's, which is safe only while chestnut_compiled() says False; the canaries below fail the sync that changes
 either, so the decision is made again. modeld_v2 has no hook: a tinygrad bundle never joins.
 
+selfdrived: jetlink's swap events raised once a tick, before the init gate, with MADS counted as in control; their
+settling held as a native big model's load is; and openpilot's state machine and engageable reading the events bridge,
+which carries the big model's link loss to them.
+
 One class per file with hook lines (or none); the other processes' hook lines get classes of their own beside these,
 built on the same helpers.
 """
@@ -32,6 +36,7 @@ OPENPILOT = ROOT / 'openpilot'
 MODELD = OPENPILOT / 'selfdrive' / 'modeld' / 'modeld.py'
 MODELD_HELPERS = OPENPILOT / 'selfdrive' / 'modeld' / 'helpers.py'
 MODELD_V2 = OPENPILOT / 'sunnypilot' / 'modeld_v2' / 'modeld.py'
+SELFDRIVED = OPENPILOT / 'selfdrive' / 'selfdrived' / 'selfdrived.py'
 # the name the hook lines call the adapter module by: from openpilot.sunnypilot import jetlink_adapter
 FACADE = 'jetlink_adapter'
 
@@ -234,6 +239,88 @@ class TestModeldV2(unittest.TestCase):
 
   def test_it_has_no_jetlink_hook(self):
     self.assertEqual(jetlink_names(parse(MODELD_V2)), [])
+
+
+# -- selfdrived --------------------------------------------------------------------
+
+def method(tree: ast.Module, cls: str, name: str) -> ast.FunctionDef:
+  """`cls.name`, which must be there exactly once."""
+  (klass,) = [n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == cls]
+  found = [n for n in klass.body if isinstance(n, ast.FunctionDef) and n.name == name]
+  if len(found) != 1:
+    raise AssertionError(f"{len(found)} {cls}.{name}() found, expected 1")
+  return found[0]
+
+
+class TestSelfdrived(unittest.TestCase):
+  """openpilot/selfdrive/selfdrived/selfdrived.py: jetlink_events' and events_bridge's hook lines."""
+
+  @classmethod
+  def setUpClass(cls):
+    super().setUpClass()
+    cls.tree = parse(SELFDRIVED)
+    cls.init = method(cls.tree, 'SelfdriveD', '__init__')
+    cls.update_events = method(cls.tree, 'SelfdriveD', 'update_events')
+
+  def test_the_imports(self):
+    imports = {(n.module, a.name) for n in ast.walk(self.tree) if isinstance(n, ast.ImportFrom) for a in n.names if a.asname is None}
+    self.assertTrue(('openpilot.sunnypilot.selfdrive.selfdrived.jetlink_events', 'JetlinkEvents') in imports, imports)
+    self.assertTrue(('openpilot.sunnypilot.selfdrive.selfdrived.events_bridge', 'OpenpilotStateEvents') in imports, imports)
+
+  def test_the_owner_is_an_optional_process(self):
+    # a dead owner costs the big model, never engagement (processNotRunning)
+    (ignored,) = assignments(self.init, 'self.ignored_processes')
+    unions = [n for n in ast.walk(self.init) if isinstance(n, ast.AugAssign) and ast.unparse(n.target) == 'self.ignored_processes']
+    self.assertEqual([ast.unparse(n.value) for n in unions], ['JetlinkEvents.OPTIONAL_PROCESSES'])
+    self.assertIsInstance(unions[0].op, ast.BitOr)
+    self.assertLess(at(ignored), at(unions[0]))
+    self.assertEqual(len(stores(self.tree, 'self.ignored_processes')), 2, "ignored_processes is assigned again somewhere")
+
+  def test_the_tracker_and_the_bridge_are_built_once_over_the_lists_selfdrived_keeps(self):
+    (tracker,) = assignments(self.tree, 'self.jetlink_events')
+    self.assertEqual(ast.unparse(tracker.value), 'JetlinkEvents()')
+    (view,) = assignments(self.tree, 'self.events_state')
+    self.assertEqual(ast.unparse(view.value), 'OpenpilotStateEvents(self.events, self.events_sp)')
+    self.assertTrue(inside(self.init, tracker) and inside(self.init, view))
+    # the view holds the two lists: neither may be replaced after it is built
+    for lst in ('self.events', 'self.events_sp'):
+      with self.subTest(lst=lst):
+        (built,) = stores(self.tree, lst)
+        self.assertLess(at(built), at(view))
+
+  def test_the_swap_events_are_raised_every_tick_before_the_init_gate(self):
+    (update,) = calls(self.tree, 'update', 'self.jetlink_events')
+    self.assertTrue(inside(self.update_events, update))
+    # in control: openpilot, or MADS (paused included), the adapter's engaged() rule
+    self.assertEqual([ast.unparse(a) for a in update.args], ['self.sm', 'self.enabled or self.mads.enabled', 'self.events', 'self.events_sp'])
+    self.assertEqual(update.keywords, [])
+    # a statement of update_events' own body, so no branch skips it
+    (stmt,) = [s for s in self.update_events.body if inside(s, update)]
+    assert isinstance(stmt, ast.Expr), ast.unparse(stmt)
+    self.assertIs(stmt.value, update)
+    # after the lists are cleared and the startup event added, before the init gate's early return
+    (gate,) = [s for s in self.update_events.body if isinstance(s, ast.If) and ast.unparse(s.test) == 'not self.initialized']
+    self.assertTrue(any(isinstance(n, ast.Return) for n in ast.walk(gate)))
+    (startup,) = [s for s in self.update_events.body if isinstance(s, ast.If) and ast.unparse(s.test) == 'self.startup_event is not None']
+    (clear_sp,) = calls(self.update_events, 'clear', 'self.events_sp')
+    self.assertLess(at(clear_sp), at(stmt))
+    self.assertLess(at(startup), at(stmt))
+    self.assertLess(at(stmt), at(gate))
+    returns = [n for n in ast.walk(self.update_events) if isinstance(n, ast.Return)]
+    self.assertTrue(all(at(stmt) < at(r) for r in returns))
+
+  def test_a_switch_settles_as_a_native_load_does(self):
+    (settling,) = assignments(self.update_events, 'big_model_settling')
+    value = settling.value
+    assert isinstance(value, ast.BoolOp), ast.unparse(value)
+    self.assertIsInstance(value.op, ast.Or)
+    self.assertTrue('self.jetlink_events.settling' in [ast.unparse(v) for v in value.values], ast.unparse(value))
+
+  def test_openpilots_state_machine_and_engageable_read_the_bridge(self):
+    (update,) = calls(self.tree, 'update', 'self.state_machine')
+    self.assertEqual([ast.unparse(a) for a in update.args], ['self.events_state'])
+    (engageable,) = assignments(self.tree, 'ss.engageable')
+    self.assertEqual(ast.unparse(engageable.value), 'not self.events_state.contains(ET.NO_ENTRY)')
 
 
 # -- this suite -------------------------------------------------------------------

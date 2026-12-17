@@ -32,6 +32,8 @@ from openpilot.sunnypilot.selfdrive.car.car_specific import CarSpecificEventsSP
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.controller import IntelligentCruiseButtonManagement
 from openpilot.sunnypilot.selfdrive.selfdrived.button_state_tracker import ButtonStateTracker
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
+from openpilot.sunnypilot.selfdrive.selfdrived.events_bridge import OpenpilotStateEvents  # VTB: jetlink
+from openpilot.sunnypilot.selfdrive.selfdrived.jetlink_events import JetlinkEvents  # VTB: jetlink
 
 REPLAY = "REPLAY" in os.environ
 SIMULATION = "SIMULATION" in os.environ
@@ -155,6 +157,7 @@ class SelfdriveD:
     self.rk = Ratekeeper(100, print_delay_threshold=None)
 
     self.ignored_processes = {'mapd', }
+    self.ignored_processes |= JetlinkEvents.OPTIONAL_PROCESSES  # VTB: jetlink
 
     # Determine startup event
     is_remote = build_metadata.openpilot.comma_remote or build_metadata.openpilot.sunnypilot_remote
@@ -176,6 +179,8 @@ class SelfdriveD:
 
     self.events_sp = EventsSP()
     self.events_sp_prev = []
+    self.jetlink_events = JetlinkEvents()  # VTB: jetlink
+    self.events_state = OpenpilotStateEvents(self.events, self.events_sp)  # VTB: what openpilot's state machine reads
 
     self.mads = ModularAssistiveDrivingSystem(self)
     self.icbm = IntelligentCruiseButtonManagement(self.CP, self.CP_SP)
@@ -228,6 +233,8 @@ class SelfdriveD:
     if self.startup_event is not None:
       self.events.add(self.startup_event)
       self.startup_event = None
+
+    self.jetlink_events.update(self.sm, self.enabled or self.mads.enabled, self.events, self.events_sp)  # VTB: jetlink
 
     # Don't add any more events if not initialized
     if not self.initialized:
@@ -443,7 +450,7 @@ class SelfdriveD:
     has_disable_events = self.events.contains(ET.NO_ENTRY) and (self.events.contains(ET.SOFT_DISABLE) or self.events.contains(ET.IMMEDIATE_DISABLE))
     no_system_errors = (not has_disable_events) or (len(self.events) == num_events)
     warmup_sec = 5.
-    big_model_settling = self.big_model_loading or time.monotonic() < self.big_model_ready_t + warmup_sec
+    big_model_settling = self.big_model_loading or time.monotonic() < self.big_model_ready_t + warmup_sec or self.jetlink_events.settling  # VTB: jetlink
     if not self.sm.all_checks() and no_system_errors and not big_model_settling:  # the load holds modelV2 and friends back on purpose
       if not self.sm.all_alive():
         self.events.add(EventName.commIssue)
@@ -605,7 +612,7 @@ class SelfdriveD:
     ss.enabled = self.enabled
     ss.active = self.active
     ss.state = self.state_machine.state
-    ss.engageable = not self.events.contains(ET.NO_ENTRY)
+    ss.engageable = not self.events_state.contains(ET.NO_ENTRY)  # VTB: events_bridge
     ss.personality = self.personality
 
     ss.alertText1 = self.AM.current_alert.alert_text_1
@@ -657,7 +664,7 @@ class SelfdriveD:
     CS = self.data_sample()
     self.update_events(CS)
     if not self.CP.passive and self.initialized:
-      self.enabled, self.active = self.state_machine.update(self.events)
+      self.enabled, self.active = self.state_machine.update(self.events_state)  # VTB: events_bridge
     if not self.CP.notCar:
       self.mads.update(CS)
     self.update_alerts(CS)
