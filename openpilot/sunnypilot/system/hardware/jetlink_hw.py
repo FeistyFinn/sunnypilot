@@ -89,9 +89,10 @@ class JetlinkHardware:
     self._failing: set[str] = set()
 
   def update(self, started: bool, set_offroad_alert_if_changed: Callable[..., None], set_offroad_alert: Callable[..., None]) -> None:
-    """hardwared's loop. `started` is hardwared's onroad state; the alert goes through the deduplicating setter, the
-    revert's through the direct one (the panel clears that alert on an explicit choice, so a cached setter would drop
-    a second revert in the same boot). A fault in one job is logged once and never reaches hardwared or the others."""
+    """hardwared's loop. `started` is hardwared's onroad state as this loop decided it, so the revert never runs on the
+    loop where onroad starts. The alert goes through the deduplicating setter, the revert's through the direct one (the
+    panel clears that alert on an explicit choice, so a cached setter would drop a second revert in the same boot). A
+    fault in one job is logged once and never reaches hardwared or the others."""
     self._run('alert', self._alert, set_offroad_alert_if_changed)
     self._run('adb', self._keep_adb_off)
     if not started:
