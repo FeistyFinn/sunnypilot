@@ -266,6 +266,26 @@ class TestTheLinkModes(AdapterTestCase):
         self.assertIs(jetlink_adapter.shutdown_step(should_shutdown=True, reason='x'), True)
         self.assertIsInstance(jetlink_adapter.swap_events(tick_s=0.01), jl_hooks.SwapTracker)
 
+  def test_prepare_says_no_with_the_link_off_or_unset(self):
+    # modeld's prepare() through the real Hooks, with all else ready (a gadget, a built warp, the GPU's init stubbed):
+    # only the setting stands between it and a yes, as the USB link's yes shows
+    self.no_jetson()
+    init_device = mock.Mock()
+    for patch in (mock.patch.object(gadget, 'link_configured', return_value=True),
+                  mock.patch('jetlink.openpilot.warp.Warps.built', return_value=True),
+                  mock.patch('jetlink.openpilot.warp.init_device', init_device)):
+      patch.start()
+      self.addCleanup(patch.stop)
+    for value in (None, 0, 1):
+      with self.subTest(link=value), mock.patch.object(jetlink_adapter, '_hooks', None):
+        if value is None:
+          Params().remove(KEYS.link)
+        else:
+          self.set_link(value)
+        self.assertIsInstance(jetlink_adapter.hooks(), jl_hooks.Hooks)
+        self.assertIs(jetlink_adapter.prepare(False), value == 1)
+        self.assertEqual(init_device.call_count, int(value == 1))
+
   def test_the_device_is_read_off_the_devicetree_once(self):
     with tempfile.TemporaryDirectory() as tmp:
       model = Path(tmp) / 'model'
