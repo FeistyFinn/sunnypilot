@@ -251,7 +251,8 @@ class TestTheRow(CardTestCase):
     row = self.row()
     self.assertEqual(row['title'], "Jetlink (big model on a USB host)")
     details = row['details']
-    for needle in ("USB", "iOS device", "on screen", "TestFlight", "Wi-Fi is not on the iOS link's network", "while parked"):
+    for needle in ("USB", "iOS device", "on screen", "TestFlight", "Wi-Fi is not on the iOS link's network", "while parked",
+                   "run wide", "take over at the alert"):
       with self.subTest(needle=needle):
         self.assertTrue(needle in details, needle)
     for text in (row['title'], row['description'], details, OFF_LINE, *jetlink_card.LABELS.values()):

@@ -32,7 +32,7 @@ sections:
     description: Runs the big driving model on a host plugged into the comma 4's USB-C port. Read-only here -- set it on
       the comma 4 in settings, jetlink, while parked.
     details: |-
-      Jetlink runs openpilot's big driving model on a host plugged into the comma 4's USB-C port. The small model drives until the big one is ready, and again whenever the link is lost. If the link is lost while openpilot or MADS is steering, openpilot alerts and disengages.
+      Jetlink runs openpilot's big driving model on a host plugged into the comma 4's USB-C port. The small model drives until the big one is ready, and again whenever the link is lost. If the link is lost while openpilot or MADS is steering, openpilot alerts and disengages. Until it has (3 s), the small model steers, restarted from an empty history, and on a curve it can run wide: take over at the alert.
 
       Before a drive:
       - USB is for a Mac or another host jetlink supports. iOS device is for a supported iOS device.
