@@ -21,7 +21,7 @@ which carries the big model's link loss to them.
 
 hardwared: JetlinkHardware built once and updated on every deviceState it publishes. manager: jetlinkd, a restarting
 process the adapter names and gates, right after the model manager. launch_chffrplus.sh: the jetlink symlink, and the
-boot hold that runs sudo only for the USB and iOS device links.
+boot hold that runs sudo only on a comma 4, for the USB and iOS device links; that one is also run, in bash.
 
 One class per file with hook lines (or none), built on the same helpers.
 """
@@ -31,6 +31,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -436,43 +437,110 @@ class TestProcessConfig(unittest.TestCase):
 
 class TestLaunch(unittest.TestCase):
   """launch_chffrplus.sh: the jetlink symlink beside the other submodules' (the import path on the device), and the boot
-  hold of the USB-C port, which runs sudo only on a device, only for the USB and iOS device links, and only with the
-  jetlink checkout there."""
+  hold of the USB-C port, which runs sudo only on a device (inside the AGNOS block), only on a comma 4, only for the USB
+  and iOS device links, and only with the jetlink checkout there. The hold, between its marker comments, is run in bash
+  against files of the test's own, so what it does is held as well as how it reads."""
+
+  BEGIN, END = '# VTB: jetlink boot hold begin', '# VTB: jetlink boot hold end'
+  # the paths the hold reads on the device: the adapter's params store there and its devicetree model
+  PARAMS_DIR = '/data/params/d'
 
   @classmethod
   def setUpClass(cls):
     super().setUpClass()
-    cls.lines = [line.strip() for line in LAUNCH.read_text().splitlines()]
+    cls.text = LAUNCH.read_text()
+    cls.lines = [line.strip() for line in cls.text.splitlines()]
     cls.code = [line for line in cls.lines if line and not line.startswith('#')]
 
   def jetlink_lines(self) -> list[str]:
     return [line.split('  #')[0].strip() for line in self.code if 'jetlink' in line.lower()]
 
+  def hold(self) -> str:
+    """The boot hold's source, between its markers, each there exactly once."""
+    begins = [i for i, line in enumerate(self.lines) if line == self.BEGIN]
+    ends = [i for i, line in enumerate(self.lines) if line == self.END]
+    self.assertEqual((len(begins), len(ends)), (1, 1), "the boot hold's markers")
+    self.assertLess(begins[0], ends[0])
+    return '\n'.join(self.text.splitlines()[begins[0] + 1:ends[0]]) + '\n'
+
+  def run_hold(self, link: bytes | None, model: bytes | None, script: bool = True) -> list[str] | None:
+    """The hold run in bash, its device paths moved into a directory of this test's own: `link` as JetlinkLink's file
+    and `model` as the devicetree model (None: no such file), jetlink's root script there or not, and a sudo first on
+    PATH that records its arguments. The arguments sudo got, the directory written $ROOT, or None if it never ran."""
+    with tempfile.TemporaryDirectory() as tmp:
+      root = Path(tmp)
+      params = root / 'params' / 'd'
+      params.mkdir(parents=True)
+      if link is not None:
+        (params / jetlink_adapter.KEYS.link).write_bytes(link)
+      model_file = root / 'model'
+      if model is not None:
+        model_file.write_bytes(model)
+      if script:
+        (root / 'jetlink' / 'comma').mkdir(parents=True)
+        (root / 'jetlink' / 'comma' / 'jetlink-root.sh').write_text('exit 1\n')  # never run: sudo is the stub
+      stubs = root / 'bin'
+      stubs.mkdir()
+      (stubs / 'sudo').write_text('#!/bin/sh\nprintf \'%s\\n\' "$@" > "$SUDO_RECORD"\n')
+      (stubs / 'sudo').chmod(0o755)
+      record = root / 'sudo.args'
+
+      source = self.hold()
+      for path, moved in ((self.PARAMS_DIR, params), (str(jetlink_adapter.DEVICETREE_MODEL), model_file)):
+        self.assertTrue(path in source, path)
+        source = source.replace(path, str(moved))
+      env = {'PATH': f"{stubs}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}", 'HOME': tmp, 'LC_ALL': 'C',
+             'SUDO_RECORD': str(record)}
+      # `wait`: the hold puts sudo in the background, as the boot must not wait on it
+      run = subprocess.run(['bash', '-c', source + 'wait\n'], cwd=root, env=env, capture_output=True, text=True, timeout=30, check=False)
+      self.assertEqual((run.returncode, run.stderr), (0, ''))
+      return record.read_text().replace(tmp, '$ROOT').splitlines() if record.exists() else None
+
   def test_these_are_all_of_jetlinks_lines(self):
+    model = '"$({ tr -d \'\\0\' < /sys/firmware/devicetree/base/model; } 2>/dev/null)"'
     self.assertEqual(self.jetlink_lines(), [
       'ln -sfn jetlink_repo/jetlink jetlink',
       'case "$(cat /data/params/d/JetlinkLink 2>/dev/null)" in',
-      '1|2) [ -f jetlink/comma/jetlink-root.sh ] && sudo -n bash jetlink/comma/jetlink-root.sh boot /data/params/d/JetlinkLink & ;;',
+      f'if [ {model} = "comma mici" ] && [ -f jetlink/comma/jetlink-root.sh ]; then',
+      'sudo -n bash jetlink/comma/jetlink-root.sh boot /data/params/d/JetlinkLink &',
     ])
 
   def test_the_symlink_follows_tinygrads(self):
     index = self.code.index('ln -sfn tinygrad_repo/tinygrad tinygrad')
     self.assertEqual(self.code[index + 1].split('  #')[0], 'ln -sfn jetlink_repo/jetlink jetlink')
 
-  def test_the_boot_hold_is_on_a_device_and_for_the_port_modes_only(self):
-    _, case, hold = self.jetlink_lines()
-    start = self.code.index(case)
-    self.assertEqual(self.code[start + 1], hold)
-    self.assertEqual(self.code[start + 2], 'esac')
-    # inside the AGNOS block
-    agnos = max(i for i, line in enumerate(self.code[:start]) if line == 'if [ -f /AGNOS ]; then')
-    self.assertFalse('fi' in self.code[agnos:start], "the AGNOS block ends before the boot hold")
-    self.assertTrue('fi' in self.code[start + 3:])
-    # the setting's file and the modes the adapter names: sudo runs for no other value, nor for an unreadable file
-    self.assertTrue(f'/data/params/d/{jetlink_adapter.KEYS.link}' in case)
-    modes = '|'.join(str(jetlink_adapter.MODES.index(m)) for m in jetlink_adapter.PORT_MODES)
-    self.assertTrue(hold.startswith(f'{modes}) [ -f jetlink/comma/jetlink-root.sh ] && sudo '), hold)
+  def test_the_boot_hold_is_inside_the_agnos_block(self):
+    begin, end = self.lines.index(self.BEGIN), self.lines.index(self.END)
+    agnos = max(i for i, line in enumerate(self.lines[:begin]) if line == 'if [ -f /AGNOS ]; then')
+    self.assertFalse('fi' in self.lines[agnos:begin], "the AGNOS block ends before the boot hold")
+    self.assertTrue('fi' in self.lines[end:])
+    # every jetlink line but the symlink is in the hold, sudo on one of them
+    hold = [line.strip() for line in self.hold().splitlines()]
+    self.assertEqual([line for line in self.jetlink_lines()[1:] if line not in hold], [])
     self.assertEqual(sum('sudo' in line for line in self.code if 'jetlink' in line.lower()), 1)
+
+  def test_the_boot_hold_reads_what_the_adapter_reads(self):
+    # the setting's file, the devicetree model, the comma 4's model name and the modes the adapter names
+    hold = self.hold()
+    self.assertTrue(f'{self.PARAMS_DIR}/{jetlink_adapter.KEYS.link}' in hold)
+    self.assertTrue(f'tr -d \'\\0\' < {jetlink_adapter.DEVICETREE_MODEL};' in hold)
+    self.assertTrue(f'= "{jetlink_adapter.SUPPORTED_MODEL}" ]' in hold)
+    modes = '|'.join(str(jetlink_adapter.MODES.index(m)) for m in jetlink_adapter.PORT_MODES)
+    self.assertTrue(f'\n      {modes})\n' in hold, hold)
+
+  def test_sudo_runs_only_on_a_comma_4_for_the_port_modes_with_the_script_there(self):
+    mici = jetlink_adapter.SUPPORTED_MODEL.encode() + b'\x00'   # the devicetree's string ends in a NUL
+    hold = ['-n', 'bash', 'jetlink/comma/jetlink-root.sh', 'boot', f'$ROOT/params/d/{jetlink_adapter.KEYS.link}']
+    for link, model in ((b'1', mici), (b'2', mici), (b'2', jetlink_adapter.SUPPORTED_MODEL.encode())):
+      with self.subTest(link=link, model=model):
+        self.assertEqual(self.run_hold(link, model), hold)
+    # off, the Wi-Fi link, junk and no setting; another device's model, or none; no jetlink checkout
+    never: list[tuple[bytes | None, bytes | None, bool]] = [(link, mici, True) for link in (b'0', b'3', b'12', b'-1', b'garbage', b'', None)]
+    never += [(b'1', model, True) for model in (b'comma tici\x00', b'comma mici2\x00', b'mici\x00', b'', None)]
+    never += [(b'1', mici, False), (b'2', mici, False)]
+    for link, model, script in never:
+      with self.subTest(link=link, model=model, script=script):
+        self.assertIsNone(self.run_hold(link, model, script))
 
   def test_the_script_and_its_command_are_jetlinks(self):
     script = ROOT / 'jetlink_repo' / 'jetlink' / 'comma' / 'jetlink-root.sh'
