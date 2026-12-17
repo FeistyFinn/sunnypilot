@@ -321,10 +321,13 @@ class _Off:
   the link on. The fork's own: jetlink's Off cannot answer for a jetlink that
   is missing or too old to have it, and one answer for every case keeps them
   alike."""
-  # by hook; a callable is handed the hook's arguments. A wanted power-off goes
-  # ahead: no jetlink must keep a comma on to drain the car's battery
-  ANSWERS = {'should_run': False, 'status': None, 'prepare': False, 'attach': lambda model, *_: model,
-             'handed_over': False, 'shutdown_step': lambda wanted, reason='': wanted, 'swap_events': None}
+  # by hook; a callable is handed the hook's arguments, positional or by
+  # jetlink's own names (Hooks.attach's model, shutdown_step's should_shutdown),
+  # as a hook line may pass them. A wanted power-off goes ahead: no jetlink must
+  # keep a comma on to drain the car's battery
+  ANSWERS = {'should_run': False, 'status': None, 'prepare': False, 'attach': lambda model, *_, **__: model,
+             'handed_over': False, 'shutdown_step': lambda should_shutdown, reason='', **__: should_shutdown,
+             'swap_events': None}
 
   def __init__(self, why: str = ''):
     self.why = why
@@ -336,12 +339,12 @@ class _Off:
     if name not in self.ANSWERS:
       raise AttributeError(name)
     answer = self.ANSWERS[name]
-    return answer if callable(answer) else lambda *args: answer
+    return answer if callable(answer) else lambda *args, **kwargs: answer
 
 
 def _hook(name: str):
-  def call(*args):
-    return getattr(hooks(), name)(*args)
+  def call(*args, **kwargs):
+    return getattr(hooks(), name)(*args, **kwargs)
   call.__name__ = call.__qualname__ = name
   return call
 

@@ -11,6 +11,7 @@ in a bare environment with numpy alone. The params store is a temporary director
 """
 import importlib.machinery
 import importlib.util
+import inspect
 import os
 import sys
 import tempfile
@@ -110,6 +111,31 @@ class TestTheFallback(FallbackTestCase):
     self.assertIs(jetlink_adapter.shutdown_step(True, 'test'), True)
     self.assertIs(jetlink_adapter.shutdown_step(False, 'test'), False)
     self.assertIsNone(jetlink_adapter.swap_events(0.01))
+
+  def test_the_module_hooks_take_jetlinks_keywords(self):
+    # a hook line may name its arguments, by jetlink's own names: its seam check accepts attach(model, small=...,
+    # cam_w=..., cam_h=...). Each of check_fallback's calls again with every argument by name, through the module
+    jetlink_adapter._hooks = jetlink_adapter._Off('why')
+    model = object()
+    self.assertIs(jetlink_adapter.attach(model, small=object(), cam_w=1928, cam_h=1208), model)
+    self.assertIs(jetlink_adapter.shutdown_step(True, reason='x'), True)
+    self.assertIs(jetlink_adapter.shutdown_step(False, reason='x'), False)
+    calls = 0
+    for name in jetlink_adapter.HOOK_NAMES:
+      signature = inspect.signature(getattr(jl_hooks.Hooks, name))
+      for args in HOOK_CALLS[name]:
+        with self.subTest(hook=name, args=args):
+          by_name = dict(signature.bind(None, *args).arguments)
+          by_name.pop('self')
+          self.assertEqual(len(by_name), len(args))
+          positional, keyword = getattr(jetlink_adapter, name)(*args), getattr(jetlink_adapter, name)(**by_name)
+          if any(positional is a for a in args):
+            self.assertIs(keyword, positional)
+          else:
+            self.assertEqual(keyword, positional)
+          calls += 1
+    self.assertEqual(calls, sum(len(HOOK_CALLS[name]) for name in jetlink_adapter.HOOK_NAMES))
+    self.assertGreaterEqual(calls, 10)
 
 
 class TestWithoutAUsableJetlink(FallbackTestCase):

@@ -250,6 +250,22 @@ class TestTheLinkModes(AdapterTestCase):
           else:
             self.assertIsNone(status)
 
+  def test_the_hooks_take_jetlinks_keywords(self):
+    # a hook line may name its arguments: jetlink's seam check accepts attach(model, small=..., cam_w=..., cam_h=...)
+    self.no_jetson()
+    small, model = object(), object()
+    for value in (0, 1, 3):
+      with self.subTest(link=value), mock.patch.object(jetlink_adapter, '_hooks', None):
+        self.set_link(value)
+        self.assertIsInstance(jetlink_adapter.hooks(), jl_hooks.Hooks)
+        self.assertIs(jetlink_adapter.attach(model, small=small, cam_w=1344, cam_h=760), model)
+        self.assertIs(jetlink_adapter.attach(model=model, small=small, cam_w=1344, cam_h=760), model)
+        self.assertIs(jetlink_adapter.should_run(started=True, params=Params(), CP=None), value == 1)
+        self.assertIs(jetlink_adapter.handed_over(model=model), False)
+        self.assertIs(jetlink_adapter.shutdown_step(False, reason='x'), False)
+        self.assertIs(jetlink_adapter.shutdown_step(should_shutdown=True, reason='x'), True)
+        self.assertIsInstance(jetlink_adapter.swap_events(tick_s=0.01), jl_hooks.SwapTracker)
+
   def test_the_device_is_read_off_the_devicetree_once(self):
     with tempfile.TemporaryDirectory() as tmp:
       model = Path(tmp) / 'model'
