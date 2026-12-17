@@ -14,7 +14,11 @@ when jetlink is not checked out, is too old, or speaks another API.
 
 This fork runs jetlink on the comma 4 only, over the USB (1) or iOS device (2) link, and with stock modeld only (the
 default driving model). The Wi-Fi link (3) is refused: link_on() says off, so every hook answers as the link off, and
-reason() says why. So does it for any other device, whatever the setting.
+reason() says why. So does it for any other device, whatever the setting. jetlink's hooks still answer status() and
+shutdown_step() with link_on() saying off (hooks.BINDS_WITH_LINK_OFF). status() is gated here, so a refused link
+never shows as on and holding the port. shutdown_step() stays jetlink's on purpose: it clears a power-off request this
+process did not write, and follows one still waiting when the link was turned off. With no Jetson on the port it
+answers as the link off does: False until a power-off is wanted, then True.
 
 manager imports this module to build the process list, and runs it as jetlinkd, the resident gadget owner, which stays
 at about 10 MB for the whole drive. So the top level is the standard library only; everything else is imported where it
@@ -344,7 +348,17 @@ def _hook(name: str):
 
 # the hooks by the names the hook lines call, each this process's hooks() at
 # the call: jetlink.openpilot.hooks says what each does and answers
-(should_run, status, prepare, attach, handed_over, shutdown_step, swap_events) = map(_hook, tuple(_Off.ANSWERS))
+should_run, prepare, attach, handed_over, shutdown_step, swap_events = (
+  _hook(name) for name in ('should_run', 'prepare', 'attach', 'handed_over', 'shutdown_step', 'swap_events'))
+
+
+def status():
+  """jetlink's snapshot for the UI and the panels, or None (the link off's
+  answer) while link_on() says off. jetlink answers status() with the link off
+  too, for a big-model library this fork does not list, and it knows nothing
+  of this fork's refusals: the Wi-Fi setting, or another device's USB or iOS
+  setting, would show as a link that is on and holds the port."""
+  return hooks().status() if link_on() else None
 
 
 def reason() -> str | None:
