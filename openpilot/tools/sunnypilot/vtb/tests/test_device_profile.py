@@ -163,7 +163,7 @@ class TestDeviceProfile(unittest.TestCase):
     # pgrep -f matches the probe's own shell too, whose command line carries the pattern. The bracketed pattern must
     # match the manager launch_chffrplus.sh starts (./manager.py) but never the probe text itself.
     m = re.search(r"pgrep -f '([^']+)'", dp.PROBE_CMD)
-    self.assertIsNotNone(m)
+    assert m is not None, "the manager probe must use pgrep -f '<pattern>'"
     pattern = re.compile(m.group(1))
     self.assertIsNone(pattern.search(dp.PROBE_CMD))
     for cmdline in ("python3 ./manager.py", "/usr/local/venv/bin/python /data/openpilot/openpilot/system/manager/manager.py"):
