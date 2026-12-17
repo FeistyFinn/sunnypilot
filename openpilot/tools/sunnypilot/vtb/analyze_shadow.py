@@ -28,7 +28,10 @@ Usage:
   python openpilot/tools/sunnypilot/vtb/analyze_shadow.py --device <name>       # one device profile's root
   python openpilot/tools/sunnypilot/vtb/analyze_shadow.py --dir <log root>      # an explicit root
   python openpilot/tools/sunnypilot/vtb/analyze_shadow.py --routes ROUTE_ID
-Each route block is tagged with the device profile whose root holds it (device=<name>).
+  python openpilot/tools/sunnypilot/vtb/analyze_shadow.py --table --min-shadow 50   # one tab-separated row per route
+Each route block is tagged with the device profile whose root holds it (device=<name>). --table prints the per-route
+numbers as tab-separated rows instead (a header, the rows, then a "rows: <k> of <n> routes" footer), for tooling that
+must not re-read the prose blocks; --min-shadow keeps only routes with at least that many coop+shadow frames.
 """
 from __future__ import annotations
 
@@ -162,17 +165,55 @@ def fmt(r: dict) -> str:
   return "\n".join(L)
 
 
+# --table columns: the per-route numbers a consolidated report needs (worst case across routes is computed by its reader)
+TABLE_COLS = ("route", "device", "dur_min", "n", "n_coop", "n_shadow", "tauI_p95", "tauI_max",
+              "guard_violations", "guard_checked", "cf_delta_p95", "cf_delta_max")
+
+
+def _cell(v) -> str:
+  if v is None or (isinstance(v, float) and v != v):    # absent, or NaN
+    return "-"
+  if isinstance(v, float):
+    return f"{v:.4f}"
+  return str(v)
+
+
+def table_lines(results: list[dict], min_shadow: int = 0) -> list[str]:
+  """Tab-separated rows, one per analyzed route with n_shadow >= min_shadow: the TABLE_COLS header, the rows, then a
+  "rows: <k> of <n> routes (min_shadow=<m>)" footer so a reader can tell a complete copy from a truncated one. A number
+  the route has none of (no driver nudge, no counterfactual frames) prints as '-'."""
+  kept = [r for r in results if r.get("n_shadow", 0) >= min_shadow]
+  lines = ["\t".join(TABLE_COLS)]
+  for r in kept:
+    row = {**r, "route": r["label"], "device": r.get("device") or "-", "dur_min": r.get("dur_min", 0.0)}
+    lines.append("\t".join(_cell(row.get(c)) for c in TABLE_COLS))
+  lines.append(f"rows: {len(kept)} of {len(results)} routes (min_shadow={min_shadow})")
+  return lines
+
+
 def main():
   ap = argparse.ArgumentParser(description="Analyze VTB inertia-comp shadow-mode telemetry from drive rlogs")
   ap.add_argument("--dir", default=None, help="dir with <route>--<seg>/rlog.zst (default: the device-profile log roots)")
   ap.add_argument("--device", default=None, help="device profile whose log root to scan (default: every profile root)")
   ap.add_argument("--routes", nargs="*", default=None, help="route names to include (default: all)")
+  ap.add_argument("--table", action="store_true", help="print tab-separated per-route rows instead of the prose blocks")
+  ap.add_argument("--min-shadow", type=int, default=0, help="--table: keep only routes with at least this many coop+shadow frames")
   args = ap.parse_args()
 
   where = os.path.expanduser(args.dir) if args.dir else ", ".join(logio.profile_roots(args.device).values())
   routes = find_routes(args.dir, args.routes, args.device)
   if not routes:
     raise SystemExit(f"no rlog.zst found under {where}")
+
+  if args.table:
+    print(f"# VTB shadow-mode table | dir={where} | deadzone={DEADZONE_NM}Nm")
+    results = []
+    for name, paths in routes.items():   # one route in memory at a time
+      r = analyze(load_route(paths), name)
+      r["device"] = logio.device_of(paths[0])
+      results.append(r)
+    print("\n".join(table_lines(results, args.min_shadow)))
+    return
 
   print("=" * 88)
   print(f"VTB shadow-mode analysis  |  dir={where}  deadzone={DEADZONE_NM}Nm")
