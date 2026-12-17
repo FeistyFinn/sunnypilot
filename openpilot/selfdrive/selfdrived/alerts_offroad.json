@@ -53,7 +53,7 @@
     "severity": 0
   },
   "Offroad_JetlinkIosReverted": {
-    "text": "Jetlink switched from iOS device to USB. The comma's Wi-Fi network uses jetlink's iOS link subnet, so an iOS device link would clash with it. Connect the comma to a different Wi-Fi network before choosing iOS device again.",
+    "text": "The jetlink link switched from iOS device to usb: the comma's Wi-Fi network uses the iOS device link's addresses, so the two would clash. Connect the comma to a different Wi-Fi network before choosing iOS device again.",
     "severity": 0
   },
   "Offroad_UploadsIgnored": {
