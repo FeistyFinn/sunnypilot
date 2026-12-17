@@ -37,6 +37,8 @@ from openpilot.sunnypilot.sunnylink.api import SunnylinkApi
 from openpilot.sunnypilot.sunnylink.utils import sunnylink_need_register, sunnylink_ready, get_param_as_byte, save_param_from_base64_encoded_string
 from openpilot.sunnypilot.sunnylink.capabilities import generate_capabilities, CAPABILITY_LABELS, CAR_CAPABILITY_FIELDS
 from openpilot.sunnypilot.sunnylink.tools.generate_settings_schema import generate_schema
+from openpilot.sunnypilot import jetlink_adapter  # VTB: jetlink
+from openpilot.sunnypilot.sunnylink.jetlink_card import inject_jetlink_card  # VTB: jetlink
 
 SUNNYLINK_ATHENA_HOST = os.getenv('SUNNYLINK_ATHENA_HOST', 'wss://athena.sunnylink.ai')
 
@@ -66,6 +68,8 @@ BLOCKED_PARAMS = {
   "OnroadCycleRequested",      # Prevent remote cycle trigger
   "ParamsVersion",         # Device-managed version counter
 }
+# VTB: jetlink's setting is read live (a remote write while driving hands the big model back), the rest is its own
+BLOCKED_PARAMS |= jetlink_adapter.REMOTE_BLOCKED
 
 
 def handle_long_poll(ws: WebSocket, exit_event: threading.Event | None) -> None:
@@ -186,6 +190,10 @@ def getParamsMetadata() -> str:
   """
   try:
     schema = generate_schema()
+    try:  # VTB: jetlink's live status line, in a try of its own: a fault there must never blank the settings page
+      inject_jetlink_card(schema)
+    except Exception:
+      cloudlog.exception("sunnylinkd.getParamsMetadata.jetlink_card")
     schema["capabilities"] = generate_capabilities()
     schema["capability_labels"] = CAPABILITY_LABELS
     schema["car_capability_fields"] = CAR_CAPABILITY_FIELDS
