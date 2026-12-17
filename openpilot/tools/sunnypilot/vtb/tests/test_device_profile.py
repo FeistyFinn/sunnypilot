@@ -12,6 +12,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import tempfile
 import unittest
 from unittest import mock
@@ -30,7 +31,7 @@ PROFILE = {
   },
 }
 GOOD_PROBE = ("model=comma mici\ndongle=0123456789abcdef\ndisable_updates=1\ndisable_updates_hex=31\noffroad=1\n" +
-              "hostname=host-new\n" +
+              "manager=1\nhostname=host-new\n" +
               "origin=https://example.invalid/fork\nagnos=20.6\n")
 
 
@@ -133,6 +134,37 @@ class TestDeviceProfile(unittest.TestCase):
     self.assertTrue(any("OFFROAD" in p for p in problems))
     self.assertEqual(dp.identity_check(dp.device("new"), dp.parse_probe(GOOD_PROBE), require_offroad=True)[0], [])
 
+  def test_stale_offroad_without_manager_warns(self):
+    # IsOffroad is CLEAR_ON_MANAGER_START and only manager writes it, so while openpilot is down, still building or wedged
+    # the file holds the LAST session's value (usually "1"). That still passes --offroad (the wedge recovery paths need
+    # it), but the guard must say the 1 is stale.
+    stale = dp.parse_probe(GOOD_PROBE.replace("manager=1", "manager=0"))
+    problems, warnings = dp.identity_check(dp.device("new"), stale, require_offroad=True)
+    self.assertEqual(problems, [])
+    self.assertEqual(len(warnings), 1)
+    self.assertTrue("stale" in warnings[0])
+    self.assertTrue("manager" in warnings[0])
+    # a running manager, a probe from before the field existed, or a not-offroad value: no stale warning
+    for probe in (GOOD_PROBE, GOOD_PROBE.replace("manager=1\n", ""), GOOD_PROBE.replace("manager=1", "manager=0").replace("offroad=1", "offroad=0")):
+      _, warnings = dp.identity_check(dp.device("new"), dp.parse_probe(probe))
+      self.assertEqual(warnings, [], probe)
+    rc, out, err = self._cli("check", "new", "--offroad", stdin=GOOD_PROBE.replace("manager=1", "manager=0"))
+    self.assertEqual(rc, 0)
+    self.assertTrue("manager=0" in out)
+    self.assertTrue("stale" in err)
+
+  def test_manager_probe_cannot_match_itself(self):
+    # pgrep -f matches the probe's own shell too, whose command line carries the pattern. The bracketed pattern must
+    # match the manager launch_chffrplus.sh starts (./manager.py) but never the probe text itself.
+    m = re.search(r"pgrep -f '([^']+)'", dp.PROBE_CMD)
+    self.assertIsNotNone(m)
+    pattern = re.compile(m.group(1))
+    self.assertIsNone(pattern.search(dp.PROBE_CMD))
+    for cmdline in ("python3 ./manager.py", "/usr/local/venv/bin/python /data/openpilot/openpilot/system/manager/manager.py"):
+      self.assertIsNotNone(pattern.search(cmdline), cmdline)
+    for cmdline in ("python3 ./build.py", "vim manager.pyc", "python3 -m openpilot.selfdrive.pandad.pandad"):
+      self.assertIsNone(pattern.search(cmdline), cmdline)
+
   def test_disable_updates_with_trailing_newline_fails(self):
     # `echo 1 > DisableUpdates` writes "1\n": $(cat) strips the newline so the text field still reads "1", but
     # Params.get_bool compares the raw file to "1" and returns False -- the updater would run. Only the raw bytes tell.
@@ -176,7 +208,7 @@ class TestDeviceProfile(unittest.TestCase):
   def test_probe_cmd_is_read_only(self):
     for forbidden in ("git status", "git diff", "capnp", " > ", "rm ", "reboot"):
       assert forbidden not in dp.PROBE_CMD
-    for key in ("model=", "dongle=", "disable_updates=", "disable_updates_hex=", "offroad=", "agnos="):
+    for key in ("model=", "dongle=", "disable_updates=", "disable_updates_hex=", "offroad=", "manager=", "agnos="):
       assert key in dp.PROBE_CMD
     assert "IsOffroad" in dp.PROBE_CMD and "IsOnroad" not in dp.PROBE_CMD
 
