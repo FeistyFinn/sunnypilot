@@ -9,7 +9,9 @@ Build-less invariants of the VTB fork, checked on every push (CI's lint job) wit
 guards a failure that an upstream sync has produced SILENTLY before -- CI green, tree wrong:
 
   silent-zero tests   tools/test_runner.py loads unittest.TestCase classes only, so a module-level `def test_*`, or a
-                      class with no base that defines test methods, loads ZERO tests and reports no error.
+                      class with no base that defines test methods, loads ZERO tests and reports no error. Such a
+                      class is a mixin (exempt) only when a class of the same module that subclasses it, directly or
+                      through others, also has a TestCase base (unittest.TestCase, *TestCase, OpenpilotTestCase).
   no pytest           upstream removed pytest from this repo: an `import pytest` under openpilot/ fails its module.
   params_keys.h       no key registered twice (a sync once auto-merged a second TeslaMadsScreenButton: it compiled, and
                       the map kept an unspecified one); exactly one TeslaMadsScreenButton; and, once the jetlink
@@ -151,6 +153,41 @@ def _test_methods(cls: ast.ClassDef) -> list[str]:
   return [n.name for n in cls.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("test")]
 
 
+def _base_name(base: ast.expr) -> str | None:
+  """`X` for a base written `X`, `mod.X` or `X[...]`; None for anything else (a call, an expression)."""
+  if isinstance(base, ast.Subscript):
+    base = base.value
+  if isinstance(base, ast.Name):
+    return base.id
+  if isinstance(base, ast.Attribute):
+    return base.attr
+  return None
+
+
+def _mixins_in_use(classes: dict[str, ast.ClassDef]) -> set[str]:
+  """Names of the module's classes that some TestCase class of the same module inherits, directly or through other
+  module classes. A TestCase class: a base named *TestCase (unittest.TestCase, OpenpilotTestCase, ...) or a module
+  class that is one; a module class counts by what it inherits, never by its name (a base-less `class BaseTestCase:`
+  is not one). A class inherited only by non-TestCase classes is NOT in use: its tests still load as zero."""
+  bases = {name: [b for b in map(_base_name, cls.bases) if b is not None] for name, cls in classes.items()}
+  testcase: set[str] = set()
+  changed = True
+  while changed:                                     # fixpoint: a TestCase base may itself be a module class
+    changed = False
+    for name, names in bases.items():
+      if name not in testcase and any(b in testcase if b in classes else b.endswith("TestCase") for b in names):
+        testcase.add(name)
+        changed = True
+  used: set[str] = set()
+  todo = [b for name in testcase for b in bases[name] if b in classes]
+  while todo:                                        # every module class a TestCase class inherits, transitively
+    name = todo.pop()
+    if name not in used:
+      used.add(name)
+      todo += [b for b in bases[name] if b in classes]
+  return used
+
+
 def check_silent_zero(root: str, files: list[str]) -> list[str]:
   ignored = runner_ignored(root)
   if ignored is None:
@@ -164,19 +201,21 @@ def check_silent_zero(root: str, files: list[str]) -> list[str]:
     tree = _parse(root, rel, errors, "silent-zero")
     if tree is None:
       continue
-    # a base-less class that this module subclasses, or a *Mixin, is a mixin: its tests run through the TestCase using it
-    subclassed = {b.id for n in tree.body if isinstance(n, ast.ClassDef) for b in n.bases if isinstance(b, ast.Name)}
+    # a base-less class is a mixin only when a TestCase class of this module inherits it (its tests then run there); a
+    # name (*Mixin) or a subclass without a TestCase base does not make it one: `class TestUses(Shared):` loads zero
+    in_use = _mixins_in_use({n.name: n for n in tree.body if isinstance(n, ast.ClassDef)})
     for node in tree.body:
       if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
         errors.append(f"silent-zero: {rel}:{node.lineno} module-level `def {node.name}` loads no test: " +
                       "put it on a unittest.TestCase (or OpenpilotTestCase)")
       elif isinstance(node, ast.ClassDef) and all(isinstance(b, ast.Name) and b.id == "object" for b in node.bases):
-        if node.name in subclassed or node.name.endswith("Mixin"):
+        if node.name in in_use:
           continue
         tests = _test_methods(node)
         if tests:
           errors.append(f"silent-zero: {rel}:{node.lineno} class {node.name} has no TestCase base, so its " +
-                        f"{len(tests)} test method(s) load as zero tests")
+                        f"{len(tests)} test method(s) load as zero tests (a mixin needs a TestCase class of this " +
+                        "module that inherits it)")
   return errors
 
 

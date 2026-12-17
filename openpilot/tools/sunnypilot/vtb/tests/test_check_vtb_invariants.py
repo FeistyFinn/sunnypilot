@@ -140,10 +140,34 @@ class TestCheckVtbInvariants(unittest.TestCase):
 
   def test_mixins_are_not_flagged(self):
     _write(self.root, "openpilot/selfdrive/foo/tests/test_mixin.py",
-           "import unittest\n\n\nclass Shared:\n  def test_a(self):\n    pass\n\n\n" +
+           "import unittest\n\nfrom openpilot.common.test import OpenpilotTestCase\n\n\n" +
+           "class Shared:\n  def test_a(self):\n    pass\n\n\n" +
            "class SharedTestsMixin:\n  def test_b(self):\n    pass\n\n\n" +
-           "class TestUses(Shared, unittest.TestCase):\n  pass\n")
+           "class TestUses(Shared, SharedTestsMixin, unittest.TestCase):\n  pass\n\n\n" +
+           # transitively: Deep -> Mid -> a module TestCase class whose own base is OpenpilotTestCase
+           "class Deep:\n  def test_c(self):\n    pass\n\n\n" +
+           "class Mid(Deep):\n  pass\n\n\n" +
+           "class Base(OpenpilotTestCase):\n  pass\n\n\n" +
+           "class TestDeep(Mid, Base):\n  pass\n")
     self.assertEqual(self.failures(), {})
+
+  def test_a_mixin_no_testcase_inherits_is_flagged(self):
+    cases = {
+      # the hole: Shared is subclassed, but TestUses has no TestCase base, so test_a loads as zero tests
+      "subclass without a TestCase base": "class Shared:\n  def test_a(self):\n    pass\n\n\n" +
+                                          "class TestUses(Shared):\n  pass\n",
+      "through a chain": "class Shared:\n  def test_a(self):\n    pass\n\n\n" +
+                         "class Mid(Shared):\n  pass\n\n\nclass TestUses(Mid):\n  pass\n",
+      "a *Mixin name alone": "class SharedTestsMixin:\n  def test_a(self):\n    pass\n",
+      "a base-less class named *TestCase": "class BaseTestCase:\n  def test_a(self):\n    pass\n\n\n" +
+                                           "class TestUses(BaseTestCase):\n  pass\n",
+    }
+    for i, (why, src) in enumerate(cases.items()):
+      with self.subTest(why=why):
+        rel = f"openpilot/selfdrive/foo/tests/test_mixin{i}.py"
+        _write(self.root, rel, src)
+        self.assertOnly("silent-zero tests", "has no TestCase base")
+        os.remove(os.path.join(self.root, rel))
 
   def test_runner_ignored_paths_and_non_test_files_are_skipped(self):
     _write(self.root, "openpilot/tools/sim/tests/test_sim.py", "def test_x():\n  pass\n")
