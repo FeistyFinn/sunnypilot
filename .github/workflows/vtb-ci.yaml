@@ -4,9 +4,11 @@
 # conflict hotspot. It runs only the jobs that give meaningful signal on
 # stock GitHub runners — lint, unit tests, the opendbc Tesla safety suite
 # (the real gate, which the upstream tests.yaml does not run), opendbc's own
-# gates (static checks, 100% line+branch coverage, full mutation), and the
-# forked panda firmware build + panda MISRA. Only lint and tesla safety run on
-# a push to the PRIVATE repo; the rest run on PR, dispatch and public pushes.
+# gates (static checks, 100% line+branch coverage, full mutation), the forked
+# panda firmware build + panda MISRA, and the jetlink seam (no build). A push to
+# the PRIVATE repo runs lint, tesla_safety and jetlink_seam; unit_tests,
+# opendbc_gates and panda_build run on pull_request, workflow_dispatch and every
+# push to the PUBLIC repo.
 #
 # The heavy/infra-bound jobs in tests.yaml (build release, build macOS,
 # UI report, process replay, simulator driving) need comma's self-hosted
@@ -33,8 +35,8 @@ on:
 
 # Keyed on the event as well as the ref: a newer push cancels only an older push run, and a newer dispatch only an
 # older dispatch. Keyed on the ref alone, a push landing during a dispatched full run cancelled it, and on the private
-# repo the replacing push run carries only lint and tesla safety, so unit tests, the opendbc gates and panda MISRA
-# silently never finished.
+# repo the replacing push run carries only lint, tesla safety and the jetlink seam, so unit tests, the opendbc gates and
+# panda MISRA silently never finished.
 concurrency:
   group: vtb-ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
@@ -83,7 +85,7 @@ jobs:
     # The ~12-min scons build + full unittest suite runs on pull_request / workflow_dispatch,
     # and on EVERY push to the PUBLIC repo (FeistyFinn/sunnypilot — Actions are free there,
     # so each /vtb-publish gets a full build+test). On the PRIVATE dev repo it stays gated
-    # off push to conserve free-tier Actions minutes; lint + tesla safety carry every push.
+    # off push to conserve free-tier Actions minutes; lint, tesla safety and the jetlink seam carry every push.
     # Run on demand:  gh workflow run vtb-ci.yaml -R <owner>/<repo> --ref vtb-port
     # (pass -R: with an 'upstream' remote configured, gh otherwise targets sunnypilot/sunnypilot)
     if: github.event_name != 'push' || github.repository == 'FeistyFinn/sunnypilot'
@@ -276,7 +278,7 @@ jobs:
     # build, so it runs on EVERY push, private ones included (about a billed minute): the pin, jetlink's own fork kit
     # read against this tree, and the build-less suites. The jetlink suites that need the build run in unit_tests.
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0 (Node24)
       # only the two submodules this job reads: jetlink_repo (the pin, the kit, the package) and opendbc_repo
       # (car.capnp, which check_paths.py reads for CarControl's fields). jetlink_repo is cloned at FULL depth (about
       # 35 MB): at --depth 1 its main is a one-commit shallow root once main has moved past the pin, so the pin guard's
@@ -309,7 +311,8 @@ jobs:
           tag="$(printf '%s\n' "$tags" | awk -v pin="$pin" '$1 == pin && $2 ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/ { print $2 }' | sort -V | tail -n 1)"
           if [ -z "$tag" ]; then
             at="$(printf '%s\n' "$tags" | awk -v pin="$pin" '$1 == pin { printf "%s%s", sep, $2; sep = " " }')"
-            echo "::error::jetlink_repo is pinned at $pin, which no stable vX.Y.Z tag names (tags there: ${at:-none}): pin a release, never edge, a prerelease or a bare commit"
+            echo "::error::jetlink_repo is pinned at $pin, which no stable vX.Y.Z tag names (tags there: ${at:-none}):" \
+              "pin a release, never edge, a prerelease or a bare commit"
             exit 1
           fi
           # a shallow jetlink_repo (a --depth checkout) is deepened, since is-ancestor needs main's full history back to the
