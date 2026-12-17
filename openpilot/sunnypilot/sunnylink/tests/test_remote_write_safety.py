@@ -39,8 +39,8 @@ make openpilot stricter than the panda: card persists Disengage for a limited ca
 
 jetlink's keys are the opposite case, and TestJetlinkRemoteWrite holds them: jetlink re-reads JetlinkLink every half
 second, onroad too, so a remote write while driving would hand the big model back (a soft-disable while openpilot or
-MADS steers), and a restore could bring the iOS device link up while the comma's Wi-Fi uses jetlink's iOS link subnet. So sunnylinkd refuses
-every jetlink key, and none is BACKUP.
+MADS steers), and a restore could bring the iOS device link up while the comma's Wi-Fi uses jetlink's iOS link subnet.
+So sunnylinkd refuses every jetlink key, and none is BACKUP.
 """
 import ast
 import base64
