@@ -329,7 +329,6 @@ def hardware_thread(end_event, hw_queue) -> None:
     chestnut_status.update(started_ts is None or not onroad_conditions["ignition"], branch, last_hw_state.usb_state, chestnut.failed,
                            params.get_bool("ChestnutLoading"), params.get("ChestnutActive"),
                            chestnut_state if chestnut_valid else None, set_offroad_alert_if_changed)
-    jetlink_hw.update(started_ts is not None, set_offroad_alert_if_changed, set_offroad_alert)  # VTB: jetlink
     # this subset is only used for offroad
     temp_sources = [
       msg.deviceState.memoryTempC,
@@ -435,6 +434,7 @@ def hardware_thread(end_event, hw_queue) -> None:
       started_ts = None
       if off_ts is None:
         off_ts = time.monotonic()
+    jetlink_hw.update(started_ts is not None, set_offroad_alert_if_changed, set_offroad_alert)  # VTB: jetlink, after the onroad decision
 
     # Offroad power monitoring
     voltage = None if peripheralState.pandaType == log.PandaState.PandaType.unknown else peripheralState.voltage

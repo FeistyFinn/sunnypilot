@@ -371,7 +371,7 @@ def the_loop(fn: ast.FunctionDef) -> ast.While:
 
 class TestHardwared(unittest.TestCase):
   """openpilot/system/hardware/hardwared.py: JetlinkHardware built once, then updated on every deviceState it publishes,
-  offroad and onroad, with hardwared's onroad state and both of its offroad alert setters."""
+  offroad and onroad, with the onroad state that deviceState carries and both of hardwared's offroad alert setters."""
 
   @classmethod
   def setUpClass(cls):
@@ -415,10 +415,21 @@ class TestHardwared(unittest.TestCase):
     (send,) = [c for c in calls(self.loop, 'send', 'pm') if c.args and ast.unparse(c.args[0]) == "'deviceState'"]
     self.assertLess(at(skips[0]), at(stmt))
     self.assertLess(at(stmt), at(send))
-    # with started_ts as this loop found it: hardwared decides onroad after the update
+
+  def test_it_gets_the_onroad_state_this_loop_publishes(self):
+    # the iOS device revert runs only offroad. Updated before hardwared decides onroad (the stores of started_ts), it
+    # would get the previous loop's state, so on the loop where onroad starts it could still revert while that loop's
+    # deviceState says started
+    (update,) = calls(self.tree, 'update', 'jetlink_hw')
+    (stmt,) = [s for s in self.loop.body if inside(s, update)]
     started = stores(self.loop, 'started_ts')
     self.assertTrue(started)
-    self.assertTrue(all(at(stmt) < at(s) for s in started))
+    later = [s.lineno for s in started if at(s) > at(stmt)]
+    self.assertEqual(later, [], f"started_ts set after the update (line {stmt.lineno}): it reads offroad on the loop onroad starts")
+    # and none between it and the deviceState.started this loop sends
+    (published,) = assignments(self.loop, 'msg.deviceState.started')
+    self.assertTrue('started_ts is not None' in ast.unparse(published.value), ast.unparse(published.value))
+    self.assertLess(at(stmt), at(published))
 
 
 # -- manager ----------------------------------------------------------------------
