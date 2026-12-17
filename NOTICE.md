@@ -53,6 +53,7 @@ That grant covers these files taken on their own. It does not relicense the rest
 | `openpilot/sunnypilot/jetlink_adapter/tests/test_fallback.py` | `openpilot/sunnypilot/jetlink_adapter/tests/test_adapter.py` |
 | `openpilot/sunnypilot/jetlink_adapter/tests/test_joining_contract.py` | `openpilot/sunnypilot/jetlink_adapter/tests/test_seam.py` |
 | `openpilot/sunnypilot/jetlink_adapter/tests/test_small_reset.py` | `openpilot/sunnypilot/jetlink_adapter/tests/test_tinygrad.py` |
+| `openpilot/sunnypilot/selfdrive/car/tests/test_card_smoke.py` | `openpilot/selfdrive/car/tests/test_card_smoke.py` |
 | `openpilot/sunnypilot/system/manager/processes.py` | `openpilot/sunnypilot/system/manager/processes.py` |
 | `openpilot/sunnypilot/system/manager/tests/test_processes.py` | `openpilot/sunnypilot/system/manager/tests/test_processes.py` |
 | `openpilot/sunnypilot/system/hardware/jetlink_hw.py` | `openpilot/sunnypilot/system/hardware/hardwared_ext.py` |
