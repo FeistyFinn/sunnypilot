@@ -126,6 +126,8 @@ The original openpilot license notice, including comma.ai’s indemnification an
 
 For full license terms, please see the [`LICENSE`](LICENSE) file.
 
+The licenses in this tree, and the files this fork adapted from zoompilot under the MIT License, are listed in [`NOTICE.md`](NOTICE.md).
+
 ## 💰 Support sunnypilot
 If you find any of the features useful, consider becoming a [sponsor on GitHub](https://github.com/sponsors/sunnyhaibin) to support future feature development and improvements.
 
