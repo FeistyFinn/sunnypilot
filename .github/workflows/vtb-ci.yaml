@@ -13,17 +13,30 @@
 # runners or flake on the stock-runner vendored-lib guard; they are NOT
 # the day-to-day signal for this fork. Use tests.yaml only for occasional
 # full validation via workflow_dispatch.
+#
+# Actions are pinned by commit SHA (with the release in a comment), and every
+# job has a timeout: a step without one runs to GitHub's 360-minute default.
 name: vtb-ci
 
 on:
   push:
     branches:
       - 'vtb-**'
+    # A push that touches only notes, the wiki sources or markdown runs nothing (a mixed push still runs everything).
+    # Only list paths here that this public file may name.
+    paths-ignore:
+      - 'notes/**'
+      - 'wiki/**'
+      - '**/*.md'
   pull_request:
   workflow_dispatch:
 
+# Keyed on the event as well as the ref: a newer push cancels only an older push run, and a newer dispatch only an
+# older dispatch. Keyed on the ref alone, a push landing during a dispatched full run cancelled it, and on the private
+# repo the replacing push run carries only lint and tesla safety, so unit tests, the opendbc gates and panda MISRA
+# silently never finished.
 concurrency:
-  group: vtb-ci-${{ github.ref }}
+  group: vtb-ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -38,10 +51,17 @@ jobs:
   lint:
     name: lint
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0 (Node24)
         with:
           submodules: true
+      # Stdlib only, no build, about a second: the post-sync invariants that have failed SILENTLY before (tests that
+      # load as zero, a second param registration, the MADS `>=` divergence, files stranded by the directory move,
+      # the VTB lines in controlsd/longcontrol/joystickd/selfdrived). The script's docstring says why each matters.
+      - name: VTB invariants
+        timeout-minutes: 2
+        run: python3 -I openpilot/tools/sunnypilot/vtb/check_vtb_invariants.py
       # retry-wrap setup: the vendored-dependency install occasionally flakes
       # on stock runners (the x264/avformat "non-vendored library" red).
       - name: Setup
@@ -67,8 +87,9 @@ jobs:
     # Run on demand:  gh workflow run vtb-ci.yaml -R <owner>/<repo> --ref vtb-port
     # (pass -R: with an 'upstream' remote configured, gh otherwise targets sunnypilot/sunnypilot)
     if: github.event_name != 'push' || github.repository == 'FeistyFinn/sunnypilot'
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0 (Node24)
         with:
           submodules: true
       - name: Getting LFS files
@@ -85,6 +106,18 @@ jobs:
           timeout_minutes: 15
           max_attempts: 3
           command: ./tools/op.sh setup
+      # The scons build is about 7 of this job's 10 minutes. Its cache (SConstruct's default /tmp/scons_cache) is keyed
+      # on SConstruct and every submodule pin, so a sync or a pin bump saves a fresh one, seeded from the newest older
+      # cache; scons reuses only objects whose signatures still match, so a stale entry is never used.
+      - name: scons cache key
+        id: scons-key
+        run: echo "pins=$(git ls-files -s | awk '$1 == "160000" { print $4, $2 }' | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - name: Restore scons cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/scons_cache
+          key: scons-${{ runner.os }}-${{ hashFiles('SConstruct') }}-${{ steps.scons-key.outputs.pins }}
+          restore-keys: scons-${{ runner.os }}-
       - name: Build openpilot
         run: tools/op.sh build
       # Upstream deleted selfdrive/test/setup_xvfb.sh and dropped the xvfb dependency; the
@@ -116,8 +149,9 @@ jobs:
   tesla_safety:
     name: tesla safety
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0 (Node24)
         with:
           submodules: true
       - name: Install uv
@@ -132,13 +166,17 @@ jobs:
       # reads as "no tests ran" rather than a failure, so the narrow form silently stops
       # guarding the storm fix. opendbc/car/tesla/tests/ holds test_rcm_inertial2.py (our RCM_inertial2
       # signal defs), which no path covered before 2026-11-20.
+      #
+      # Dependencies come from opendbc's own lockfile (uv sync --frozen), so a numpy or cffi release cannot turn this
+      # always-on gate red, or change what it tests, without a change here. pytest and xdist are not opendbc
+      # dependencies (it runs unittest), so they are pinned here; the suites are unittest-style and pytest collects them.
       - name: Run opendbc safety + Tesla suites
         timeout-minutes: 10
         working-directory: opendbc_repo
         run: |
-          uv venv
-          uv pip install -e . numpy cffi pytest pytest-xdist
-          PYTHONPATH=$(pwd) .venv/bin/python -m pytest \
+          uv sync --frozen --all-extras
+          uv pip install --python .venv/bin/python pytest==9.1.1 pytest-xdist==3.8.0
+          PYTHONPATH=$(pwd) .venv/bin/python -m pytest -n auto -p no:cacheprovider \
             opendbc/safety/tests/ opendbc/sunnypilot/car/tesla/tests/ opendbc/car/tesla/tests/ \
             -c /dev/null --noconftest -q
 
@@ -153,8 +191,9 @@ jobs:
     # lefthook 'test' (ruff, ty, codespell, cpplint; misra runs in tesla_safety's pytest and in panda_build).
     # Same cost model as unit_tests (skipped on private pushes).
     if: github.event_name != 'push' || github.repository == 'FeistyFinn/sunnypilot'
+    timeout-minutes: 75
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0 (Node24)
         with:
           submodules: true
       - name: opendbc static gates (ruff, ty, codespell, cpplint -- its lefthook 'test' minus misra/unittest)
@@ -184,8 +223,9 @@ jobs:
     # Same cost model as unit_tests: skipped on pushes to the PRIVATE dev repo (billed free-tier minutes),
     # run on pull_request / workflow_dispatch and on every push to the PUBLIC repo.
     if: github.event_name != 'push' || github.repository == 'FeistyFinn/sunnypilot'
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0 (Node24)
         with:
           submodules: true
       - name: Setup panda deps
@@ -211,7 +251,7 @@ jobs:
         run: |
           source .venv/bin/activate
           python3 -c "import opendbc; print('opendbc INCLUDE_PATH:', opendbc.INCLUDE_PATH)"
-          scons -j$(nproc)
+          scons -j"$(nproc)"
       # panda's MISRA run is the ONLY MISRA coverage of opendbc's ignition.h (opendbc's own misra/main.c
       # includes safety.h alone), where the VTB DI_gear ignition and wake_on_can live. It caught a real
       # 10.4 there in 2026-11. Reuse the build above.
