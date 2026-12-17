@@ -13,7 +13,7 @@ offline system-ID fit will actually accept. Keep these in sync if the fit/algori
 
 VTB_ALPHA_FLOOR = 5.0    # rad/s^2 - min |alpha| excitation for a usable ID sample (fit ALPHA_FLOOR)
 VTB_DEADZONE_NM = 0.5    # Nm - hands-off torque gate (fit DEADZONE_NM == coop STEER_OVERRIDE_MIN_TORQUE)
-VTB_FIT_SAMPLES = 200    # samples - fit's "n < 200 -> INSUFFICIENT" gate (= 2.0 s at 100 Hz)
+VTB_FIT_SAMPLES = 200    # samples - the meter's "ready" floor (= 2.0 s at 100 Hz); the v2 fit has no sample gate
 VTB_FF_LIMIT = 2.5       # Nm - inertia FF clamp (coop_steering.py STEER_INERTIA_TORQUE_LIMIT)
 VTB_SAMPLE_HZ = 100.0    # Hz - carState/carStateSP rate the offline fit counts samples at
 
