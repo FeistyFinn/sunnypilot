@@ -8,8 +8,10 @@ jetlink's joining model held to whatever stock modeld's frame loop reads and wri
 on, attach() hands modeld a JoiningModelState in place of its ModelState: a read it cannot answer is an AttributeError
 on the frame thread, which modeld re-raises (no driving model for the drive, and only with the link on), and a write
 with no setter lands on the joining model as a plain attribute it never reads. The reads and writes are found in
-modeld's main() rather than kept by hand, so a sync that adds one is caught here. modeld is read, never imported: no
-build, the standard library, numpy and jetlink only (plain TestCase).
+modeld's main() rather than kept by hand, so a sync that adds one is caught here. A read the joining model does not
+define is passed on to whichever model drives: the small one here, where no link ever comes, and jetlink's
+JetlinkModelState once the big model drives. That one is built only over a link, so what it answers is read off its
+source. modeld is read, never imported: no build, the standard library, numpy and jetlink only (plain TestCase).
 """
 import ast
 import contextlib
@@ -21,10 +23,20 @@ from types import SimpleNamespace
 from unittest import mock
 
 from jetlink.comma import gadget
-from jetlink.openpilot.joining import JoiningModelState
+from jetlink.openpilot import model_state
+from jetlink.openpilot.joining import SMALL_READS, JoiningModelState
+from jetlink.openpilot.model_state import JetlinkModelState
 
 ROOT = Path(__file__).resolve().parents[4]
 MODELD = ROOT / 'openpilot' / 'selfdrive' / 'modeld' / 'modeld.py'
+
+
+def init_assigned(path: Path, cls: str) -> set[str]:
+  """Every self.<attr> the __init__ of a class of `path` assigns: what one answers from the moment it is built."""
+  node = next(n for n in ast.parse(path.read_text()).body if isinstance(n, ast.ClassDef) and n.name == cls)
+  init = next(n for n in node.body if isinstance(n, ast.FunctionDef) and n.name == '__init__')
+  return {n.attr for n in ast.walk(init) if isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Store)
+          and isinstance(n.value, ast.Name) and n.value.id == 'self'}
 
 
 def model_attributes(path: Path) -> tuple[set[str], set[str]]:
@@ -103,6 +115,21 @@ class TestStockModeldsJoiningModel(unittest.TestCase):
     small = SimpleNamespace(**dict.fromkeys(set(loads) - {passed_on[0]}, 0.0))
     with self.joining(small) as joining, self.assertRaises(AttributeError):
       getattr(joining, passed_on[0])
+
+  def test_the_big_model_answers_every_read_passed_on(self):
+    # The joining models above never get a link, so a read passed on goes to the small model, which answers them all.
+    # Once the big model drives it goes to JetlinkModelState (joining.py: `self._active = big`), and one that model
+    # lacks is the AttributeError on the frame thread. SMALL_READS stay with the small model whichever drives
+    loads, _ = model_attributes(MODELD)
+    passed_on = sorted(n for n in loads if not hasattr(JoiningModelState, n) and n not in SMALL_READS)
+    self.assertTrue(passed_on, "JoiningModelState answers every read itself: nothing is passed on to check")
+    answered = init_assigned(Path(model_state.__file__), 'JetlinkModelState')
+    # the walk still finds the __init__: the joining model copies the small model's lat_delay onto the big one
+    self.assertTrue('lat_delay' in answered, "JetlinkModelState's __init__ is no longer found")
+    for name in passed_on:
+      with self.subTest(name=name):
+        self.assertTrue(name in answered or hasattr(JetlinkModelState, name),
+                        f"modeld.py reads model.{name}, which JoiningModelState passes on and JetlinkModelState lacks")
 
 
 if __name__ == '__main__':
