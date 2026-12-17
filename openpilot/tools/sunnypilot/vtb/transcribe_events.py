@@ -36,7 +36,10 @@ Events (one JSON object per line, in timeline order):
   big_model_on, big_model_off                  -- modelV2.big edges (a big driving model took over / handed back),
                                                   with `engaged` (openpilot enabled or MADS lateral active),
                                                   `in_control` (openpilot or MADS enabled, a paused MADS included: the
-                                                  rule a big model's swap waits on), `mads` state and `vego`
+                                                  rule a big model's swap waits on), `mads` state and `vego`. A route
+                                                  starts on the small model, so a big first frame of segment 0 is an
+                                                  edge; after a missing segment, or when the first LOCAL segment is
+                                                  not segment 0, the first frame only seeds the state (no edge)
   big_model_loading, big_model_failed,         -- the big model's onroad events (onroadEvents bigModelLoading /
   modeld_lagging, big_model_ready,                bigModelFailed / modeldLagging, onroadEventsSP bigModelReady /
   big_model_link_lost (+ <name>_end)              bigModelLinkLost) at their onset; a held one also writes
@@ -45,7 +48,9 @@ Events (one JSON object per line, in timeline order):
                                                   numbers) next to `names` (as this tree's schema reads them), so a
                                                   drive stays relabelable after an enum renumber
   alert                                        -- selfdriveState.alertType ("<event>/<type>", the name the device
-                                                  itself used) and alertText1, each time the alert changes
+                                                  itself used) and alertText1, each time the alert changes; after a
+                                                  missing segment (or a first local segment that is not segment 0)
+                                                  the history restarts: the first alert there is written, even ""
   segment_summary                              -- per-segment rollup (last line of each file), incl. `model` (frames,
                                                   big frames, modelExecutionTime p50/p99 split big/small, frameDropPerc
                                                   p95/max), `dm` (driverStateV2 rate and longest gap) and `big_model`
@@ -224,7 +229,7 @@ def transcribe_route(route: str, force: bool = False, device: str | None = None,
   step_ev0: set[str] = set()             # ...as they stood when the current selfdrived step began
   step_sp0: set[str] = set()
   open_edge: dict | None = None          # a MADS edge still collecting its step's onroadEventsSP
-  prev_seg_no = None
+  prev_seg_no = -1                       # a route starts at segment 0: a later first LOCAL segment is a gap before it
   last_brake = False
   outputs: list[tuple[str, str, list[dict], bool]] = []   # written after the whole route (late same-step names)
   ff_on = False
@@ -241,7 +246,7 @@ def transcribe_route(route: str, force: bool = False, device: str | None = None,
   watch_sp: set[str] | None = set()
   watch_since: dict[str, tuple[float, int]] = {}   # sidecar name -> its onset (t, mono), while held
   prev_sp_raw: tuple[int, ...] | None = None
-  prev_alert = ""
+  prev_alert: str | None = ""           # None after a gap: the next alert is written whatever it is
   # route-level and exact: the --json record list is capped, so the hand-back counts a report relies on live here
   big_tot = {"model_frames": 0, "frames": 0, "edges": 0, "off": 0, "off_in_control": 0, "off_engaged": 0,
              "loading": 0, "failed": 0, "link_lost": 0, "jetlink_log_lines": 0}
@@ -279,13 +284,15 @@ def transcribe_route(route: str, force: bool = False, device: str | None = None,
     if not_offroad():
       raise logio.NotOffroadError(f"the comma is no longer confirmed offroad (IsOffroad != 1) -- stopped before {os.path.basename(sd)}")
     seg_no = int(os.path.basename(sd).rsplit("--", 1)[1])
-    if prev_seg_no is not None and seg_no != prev_seg_no + 1:
-      # a missing segment: an edge across the gap would carry the wrong time and driver inputs, so forget edge state
+    if seg_no != prev_seg_no + 1:
+      # a missing segment (or the route's first local segment is not segment 0): an edge across the gap would carry
+      # the wrong time and driver inputs, and the route-start assumptions (small model, no events, no alert) no longer
+      # hold, so forget edge state: the first value after the gap seeds it
       prev_active = prev_coop = prev_mads = open_edge = None
       cur_ev, cur_sp, step_ev0, step_sp0 = set(), set(), set(), set()
       cur_sp_raw = []
       ff_on = prev_guard = False
-      prev_big = watch_native = watch_sp = prev_sp_raw = None
+      prev_big = watch_native = watch_sp = prev_sp_raw = prev_alert = None
       watch_since.clear()
     prev_seg_no = seg_no
     events: list[dict] = []

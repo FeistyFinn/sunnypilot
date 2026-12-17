@@ -313,6 +313,23 @@ class TestBigModelEvents(OpenpilotTestCase):
     self.assertEqual([e["event"] for e in _read(seg0) if e["event"].startswith("big_model_o")], ["big_model_on"])
     self.assertEqual([e for e in _read(seg2) if e["event"].startswith("big_model_o")], [])
 
+  def test_a_first_local_segment_after_0_seeds_the_big_state_from_its_first_frame(self, tmp_path):
+    # segments 0-2 were never pulled: the big model may have taken over in one of them, so its first big frame here is
+    # the state the route was already in, not a take-over; the hand-back later in the same segment is a real edge
+    seg3 = _write_seg(tmp_path, 3, [_model(180.05, True), _model(180.10, True), _model(180.15, False)])
+    transcribe_events.transcribe_route(str(tmp_path))
+    self.assertEqual([e["event"] for e in _read(seg3) if e["event"].startswith("big_model_o")], ["big_model_off"])
+    with open(os.path.join(seg3, "events.meta.json")) as f:
+      big = json.load(f)["big_model"]
+    self.assertEqual((big["edges"], big["off"]), (1, 1))
+
+  def test_a_first_local_segment_after_0_does_not_fake_event_onsets(self, tmp_path):
+    seg3 = _write_seg(tmp_path, 3, [_events(180.1, ["bigModelLoading"]), _events(181.1, [])])
+    transcribe_events.transcribe_route(str(tmp_path))
+    names = [e["event"] for e in _read(seg3) if e["event"].startswith("big_model")]
+    self.assertEqual(names, ["big_model_loading_end"])          # held since before this segment: an end, no onset
+    self.assertEqual([e for e in _read(seg3) if e["event"] == "segment_summary"][0]["big_model"]["big_model_loading"], 0)
+
   def test_link_lost_by_number_with_its_end_and_raw_sp_history(self, tmp_path):
     msgs = [_mads(0.0, True, True, "enabled"), _sp_raw(0.1, []), _sp_raw(0.2, [LINK_LOST_RAW]),
             _mads(0.25, False, False, "disabled"), _sp_raw(5.2, [])]
@@ -365,6 +382,17 @@ class TestBigModelEvents(OpenpilotTestCase):
     transcribe_events.transcribe_route(seg)
     alerts = [(e["type"], e["text1"]) for e in _read(seg) if e["event"] == "alert"]
     self.assertEqual(alerts, [("bigModelLinkLost/softDisable", "Big Model Link Lost"), ("", "")])
+
+  def test_alert_history_restarts_after_a_missing_segment(self, tmp_path):
+    lost = ("bigModelLinkLost/softDisable", "Big Model Link Lost")
+    _write_seg(tmp_path, 0, [_sd_full(0.0), _sd_full(0.1, True, *lost)])
+    # seg 1 absent: the alert may have ended and come back in it, so the one in force at seg 2's start is written again
+    seg2 = _write_seg(tmp_path, 2, [_sd_full(120.0, True, *lost), _sd_full(120.1, True, *lost), _sd_full(121.0)])
+    seg4 = _write_seg(tmp_path, 4, [_sd_full(240.0), _sd_full(240.1)])      # seg 3 absent: no alert is state too
+    transcribe_events.transcribe_route(str(tmp_path))
+    alerts = [(e["type"], e["text1"], e["t"]) for e in _read(seg2) if e["event"] == "alert"]
+    self.assertEqual(alerts, [(*lost, 120.0), ("", "", 121.0)])
+    self.assertEqual([(e["type"], e["t"]) for e in _read(seg4) if e["event"] == "alert"], [("", 240.0)])
 
   def test_mads_edge_keeps_the_sp_numbers(self, tmp_path):
     msgs = [*_step(0.0, True, events=[]), _sp_raw(0.05, [LINK_LOST_RAW]), *_step(0.1, False)]
