@@ -15,6 +15,7 @@ import json
 import os
 import pathlib
 import tempfile
+from unittest import mock
 
 from openpilot.cereal import messaging
 from openpilot.common.test import OpenpilotTestCase
@@ -124,3 +125,82 @@ class TestTranscribeProvenance(OpenpilotTestCase):
     self.assertTrue(meta["mads_monitor"])
     self.assertEqual(meta["provenance"]["software"], "sunnypilot")
     self.assertEqual(meta["provenance"]["fork_services"], ["carStateSP", "onroadEventsSP"])
+
+
+class _NeverAliveSubMaster:
+  """Just enough SubMaster for run_live: no service ever comes alive (the monitors print their wait banner, as they do
+  offroad), and update() raises KeyboardInterrupt (the operator's Ctrl-C) after `stop_after` calls."""
+
+  def __init__(self, services, stop_after=1000):
+    self.alive = dict.fromkeys(services, False)
+    self.updated = dict.fromkeys(services, False)
+    self.n = 0
+    self.stop_after = stop_after
+
+  def update(self, timeout):
+    if self.n >= self.stop_after:
+      raise KeyboardInterrupt
+    self.n += 1
+
+
+class _StepClock:
+  """time.monotonic stand-in that advances `step` seconds per call (0.25 is exact in binary, so no drift)."""
+
+  def __init__(self, step=0.25):
+    self.t = -step
+    self.step = step
+
+  def __call__(self):
+    self.t += self.step
+    return self.t
+
+
+class TestLiveOffroadRecheck(OpenpilotTestCase):
+  """The live watcher must not only refuse to START off a confirmed-offroad comma: a MADS watcher has nothing to read until
+  the car is onroad, so a start-up check alone would let it poll a comma that has since started driving. It re-reads
+  IsOffroad about once a second and stops when it is not 1."""
+
+  def setUp(self):
+    super().setUp()
+    nice = mock.patch.object(live_watch.os, "nice")   # os.nice cannot be undone without privileges: never renice the runner
+    nice.start()
+    self.addCleanup(nice.stop)
+
+  def _run(self, not_offroad, force=False, stop_after=1000):
+    args = argparse.Namespace(mads=True, inertia=False, both=False, replay=None, device=None, timeout=100, force=force)
+    monitors = live_watch.build_monitors(args)
+    services = sorted({s for m in monitors for s in m.SERVICES})
+    sm = self.sm = _NeverAliveSubMaster(services, stop_after)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+      rc = live_watch.run_live(args, monitors, services, not_offroad=not_offroad, sm=sm, clock=_StepClock())
+    return rc, sm, out.getvalue()
+
+  def test_refuses_to_start_off_a_confirmed_offroad_comma(self):
+    with self.assertRaises(SystemExit) as cm:
+      self._run(mock.Mock(return_value=True))
+    assert "refusing to run" in str(cm.exception)
+    self.assertEqual(self.sm.n, 0)                           # never subscribed a single frame
+
+  def test_stops_within_a_second_of_leaving_offroad(self):
+    # start-up, then the re-checks at 1 s and 2 s say offroad; the one at 3 s does not
+    not_offroad = mock.Mock(side_effect=[False, False, False, True])
+    rc, sm, out = self._run(not_offroad)
+    self.assertEqual(rc, live_watch.EXIT_NOT_OFFROAD)
+    self.assertEqual(not_offroad.call_count, 4)
+    self.assertEqual(sm.n, int(3.0 / 0.25))                 # stopped on the update that crossed 3 s, not later
+    assert "live_watch stopped: the comma is no longer confirmed offroad" in out
+
+  def test_rechecks_about_once_a_second_while_offroad(self):
+    not_offroad = mock.Mock(return_value=False)
+    rc, _, out = self._run(not_offroad, stop_after=20)       # 20 updates at 0.25 s = 5 s, then Ctrl-C
+    self.assertEqual(rc, 0)
+    self.assertEqual(not_offroad.call_count, 1 + 5)          # start-up + one per second
+    self.assertTrue(out.rstrip().endswith("live_watch stopped"), out)
+
+  def test_force_skips_both_checks(self):
+    not_offroad = mock.Mock(return_value=True)
+    rc, sm, _ = self._run(not_offroad, force=True, stop_after=20)
+    self.assertEqual(rc, 0)
+    self.assertEqual(sm.n, 20)
+    not_offroad.assert_not_called()

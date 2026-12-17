@@ -17,9 +17,11 @@ Two analysis monitors:
 
 Two run modes:
   LIVE (default, on the comma): subscribes to the running msgq.
-       *** REFUSES to run unless offroad (IsOffroad==1) *** -- a 100 Hz polling subscriber steals
-       CPU from the control stack and can make openpilot disengage. Use --replay for analysis; --force
-       only for an offroad bench. Runs at low priority (os.nice) as defense in depth.
+       *** REFUSES to run unless offroad (IsOffroad==1), and STOPS within about a second once IsOffroad
+       leaves 1 *** -- a 100 Hz polling subscriber steals CPU from the control stack and can make
+       openpilot disengage, and a MADS watcher has nothing to read until the car is onroad, so a start-up
+       check alone would invite exactly that. Use --replay for analysis; --force (skips both checks) only
+       for an offroad bench. Runs at low priority (os.nice) as defense in depth.
          cd /data/openpilot && PYTHONPATH=/data:/data/openpilot \
            /usr/local/venv/bin/python openpilot/tools/sunnypilot/vtb/live_watch.py --both
   --replay ROUTE|PATH (offline, on a laptop): replays a saved route's rlog through the SAME monitors
@@ -58,6 +60,8 @@ VTB_DEADZONE_NM = DEADZONE_NM    # Nm - hands-off torque gate
 
 DT_MAX_S = 0.05          # clamp the per-tick fit integration so a stall can't inflate the count
 INERTIA_HEARTBEAT_S = 2.0  # live: refresh the FIT line at least this often so alphaPk stays visible
+OFFROAD_RECHECK_S = 1.0  # live: re-read IsOffroad this often while running (not just at start-up)
+EXIT_NOT_OFFROAD = 3     # live: exit status when the comma stopped being confirmed offroad mid-run
 
 
 def vtb_sample_qualifies(coop, car_state) -> bool:
@@ -337,9 +341,12 @@ def run_replay(args, monitors: list[Monitor], services: list[str]) -> int:
   return 0
 
 
-def run_live(args, monitors: list[Monitor], services: list[str]) -> int:
+def run_live(args, monitors: list[Monitor], services: list[str], not_offroad=None, sm=None, clock=time.monotonic) -> int:
+  """The live loop. `not_offroad` (default logio.on_comma_and_not_offroad), `sm` (default a SubMaster over `services`)
+  and `clock` are injectable for tests."""
   # SAFETY: a 100 Hz polling subscriber steals CPU from the control stack -> openpilot can disengage.
-  if logio.on_comma_and_not_offroad() and not args.force:
+  not_offroad = not_offroad or logio.on_comma_and_not_offroad
+  if not args.force and not_offroad():
     raise SystemExit("live_watch: refusing to run on a comma that is not confirmed offroad (IsOffroad != 1) -- it may be " +
                      "MOVING. Use --replay <route> offline, or --force for an offroad bench.")
   try:
@@ -347,21 +354,31 @@ def run_live(args, monitors: list[Monitor], services: list[str]) -> int:
   except OSError:
     pass
 
-  from openpilot.cereal import messaging
-  sm = messaging.SubMaster(services)
+  if sm is None:
+    from openpilot.cereal import messaging
+    sm = messaging.SubMaster(services)
   emit(0.0, "", f"live_watch up: services={services}")
-  t0 = time.monotonic()
+  t0 = last_check = clock()
   try:
     while True:
       sm.update(args.timeout)
-      t = time.monotonic() - t0
+      now = clock()
+      t = now - t0
+      # The start-up check alone is not enough: a MADS watcher sees nothing until the car is onroad, so it would keep
+      # polling a comma that has since started driving. Re-read IsOffroad about once a second and stop when it is not 1.
+      if not args.force and now - last_check >= OFFROAD_RECHECK_S:
+        last_check = now
+        if not_offroad():
+          emit(t, "", "live_watch stopped: the comma is no longer confirmed offroad (IsOffroad != 1) -- a polling " +
+                      "subscriber on a moving comma can make openpilot disengage. Analyze the drive offline with --replay.")
+          return EXIT_NOT_OFFROAD
       for m in monitors:
         if all(sm.alive[s] for s in m.SERVICES):
           m.update(sm, t)
         else:
           m.wait(sm, t)
   except KeyboardInterrupt:
-    emit(time.monotonic() - t0, "", "live_watch stopped")
+    emit(clock() - t0, "", "live_watch stopped")
     return 0
 
 
@@ -374,7 +391,8 @@ def main() -> int:
   ap.add_argument("--replay", metavar="ROUTE|PATH", help="offline: replay a saved route's rlog instead of live msgq")
   ap.add_argument("--device", default=None, help="--replay: device profile whose log root to search (default: all)")
   ap.add_argument("--timeout", type=int, default=100, help="live SubMaster.update timeout (ms)")
-  ap.add_argument("--force", action="store_true", help="override the onroad safety guard (live, offroad bench only)")
+  ap.add_argument("--force", action="store_true",
+                  help="override the offroad guard, at start-up and the once-a-second re-check (live, offroad bench only)")
   args = ap.parse_args()
 
   monitors = build_monitors(args)
