@@ -129,7 +129,8 @@ def render_verdict(pooled: dict, rc: float) -> bool:
   ap95 = pct(np.abs(pooled["alpha"][qmask]), 95)
 
   if rep["status"] != "OK":
-    print(f"  pooled fit: INSUFFICIENT (n_id={rep['n_id']} < 200 gate, coverage {rep['coverage_pct']:.2f}%).")
+    print(f"  pooled fit: PRIOR-DOMINATED (observability={rep['observability']:.2f}: the data did not move J off the " +
+          f"prior; n_id={rep['n_id']}, coverage {rep['coverage_pct']:.2f}%).")
     print("  Verdict: J is NOT identifiable from this data.\n")
     print(PHYSICS)
     print(RECOMMENDATION)
@@ -150,8 +151,8 @@ def render_verdict(pooled: dict, rc: float) -> bool:
   if trustworthy:
     print(f"\n  Verdict: J IS trustworthy -> STEER_INERTIA_J = {J:.3f} kg*m^2.")
     return True
-  print("\n  Verdict: a fit cleared the 200-sample floor but FAILS the trust gates above " +
-        "(J near-zero / weak R^2 / wide CI). J is NOT trustworthy.\n")
+  print(f"\n  Verdict: the fit is DATA-INFORMED (observability={rep['observability']:.2f}) but FAILS the trust gates " +
+        "above (J near-zero / weak R^2 / wide CI). J is NOT trustworthy.\n")
   print(PHYSICS)
   print(RECOMMENDATION)
   return False
