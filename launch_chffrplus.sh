@@ -76,9 +76,15 @@ function launch {
   ln -sfn rednose_repo/rednose rednose
   ln -sfn teleoprtc_repo/teleoprtc teleoprtc
   ln -sfn tinygrad_repo/tinygrad tinygrad
+  ln -sfn jetlink_repo/jetlink jetlink  # VTB: jetlink (no editable install)
 
   # hardware specific init
   if [ -f /AGNOS ]; then
+    # VTB: with jetlink's USB (1) or iOS (2) link on, draw no current from the USB-C port from boot.
+    # sudo runs only in those two modes and only when the jetlink checkout is there.
+    case "$(cat /data/params/d/JetlinkLink 2>/dev/null)" in
+      1|2) [ -f jetlink/comma/jetlink-root.sh ] && sudo -n bash jetlink/comma/jetlink-root.sh boot /data/params/d/JetlinkLink & ;;
+    esac
     agnos_init
   fi
 
