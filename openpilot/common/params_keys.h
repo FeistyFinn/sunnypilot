@@ -238,6 +238,15 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"BackupManager_CreateBackup", {PERSISTENT, BOOL}},
     {"BackupManager_RestoreVersion", {PERSISTENT, STRING}},
 
+    // VTB: jetlink (big driving model on a USB-attached host). JetlinkLink is deliberately NOT BACKUP:
+    // a sunnylink restore must never re-arm the link (0 off, 1 USB, 2 iOS device).
+    {"JetlinkLink", {PERSISTENT, INT, "0"}},
+    {"JetlinkProgress", {CLEAR_ON_MANAGER_START, JSON}},
+    {"JetlinkFetch", {CLEAR_ON_MANAGER_START, JSON}},
+    {"JetlinkSpec", {PERSISTENT, JSON}},
+    {"Offroad_JetlinkUnavailable", {CLEAR_ON_MANAGER_START, JSON}},
+    {"Offroad_JetlinkIosReverted", {CLEAR_ON_MANAGER_START, JSON}},
+
     // sunnypilot car specific params
     {"HyundaiLongitudinalTuning", {PERSISTENT | BACKUP, INT, "0"}},
     {"SubaruStopAndGo", {PERSISTENT | BACKUP, BOOL, "0"}},

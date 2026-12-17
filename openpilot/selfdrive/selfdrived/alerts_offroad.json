@@ -48,6 +48,14 @@
     "text": "Device not registered. This device failed to register with comma.ai, so it won't connect or upload to comma.ai servers and receives no support. If you purchased it at comma.ai/shop, open a ticket at comma.ai/support.",
     "severity": 1
   },
+  "Offroad_JetlinkUnavailable": {
+    "text": "Jetlink unavailable: %1",
+    "severity": 0
+  },
+  "Offroad_JetlinkIosReverted": {
+    "text": "Jetlink switched from iOS device to USB. The comma's Wi-Fi network uses jetlink's iOS link subnet, so an iOS device link would clash with it. Connect the comma to a different Wi-Fi network before choosing iOS device again.",
+    "severity": 0
+  },
   "Offroad_UploadsIgnored": {
     "text": "Uploads ignored. Uploads are being ignored due to a potential safety policy violation. Contact comma.ai/support if you believe this was made in error.",
     "severity": 1
