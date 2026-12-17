@@ -37,8 +37,9 @@ REFILL_HOLD_S = 5.
 
 
 class JetlinkEvents:
-  # The link is optional: its owner exiting costs the big model, never engagement. manager does not restart a process
-  # that died, so without this a dead owner would be processNotRunning, NO_ENTRY until a reboot
+  # The link is optional: its owner exiting costs the big model, never engagement. manager starts jetlinkd again after it
+  # dies (RestartingPythonProcess), after a backoff of up to 5 min when it keeps dying soon after starting. Until then,
+  # without this, each death would be processNotRunning: a soft disable while engaged, and no entry
   OPTIONAL_PROCESSES = frozenset({jetlink_adapter.OWNER})
 
   def __init__(self):
