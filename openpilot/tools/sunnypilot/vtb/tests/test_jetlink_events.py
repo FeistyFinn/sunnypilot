@@ -49,6 +49,7 @@ FORMATS = (
    "next_attempt", {"delay_s": 5, "failure": 4, "held_s": 62, "drops": 2, "lags": 1}),
   ("joining.py", "jetlink: built the large model state in %.0f ms", (812.4,), "built", {"ms": 812}),
   ("joining.py", "jetlink: link ready, waiting for a window to swap", (), "waiting", {}),
+  ("__init__.py", "jetlink load failed", (), "load_failed", {"text": "jetlink load failed"}),
   ("model_state.py", "jetlink: frame %d warp %.1f data %.1f send %.1f wait %.1f ms%s; ", (42, 3.1, 0.4, 1.2, 38.0, ", held (2 so far)"),
    "frame", {"frame": 42, "warp_ms": 3.1, "wait_ms": 38.0, "held": True}),
 )
@@ -138,6 +139,9 @@ class TestClassify(unittest.TestCase):
 
   def test_other_lines(self):
     self.assertEqual(je.classify("jetlink: a line jetlink added later"), ("note", {"text": "jetlink: a line jetlink added later"}))
+    self.assertEqual(je.classify("jetlink load failed"), ("load_failed", {"text": "jetlink load failed"}))
+    self.assertEqual(je.classify("jetlink could not start, no prefix"), ("note", {"text": "jetlink could not start, no prefix"}))
+    self.assertIsNone(je.classify("manager: starting jetlinkd"))      # mentions jetlink mid-text: counted as unmatched
     self.assertEqual(je.classify("jetlink_hw: alert failed"), ("error", {"text": "jetlink_hw: alert failed"}))
     self.assertEqual(je.classify("jetlinkd died 1.2 s after it started, starting it again in 5 s"),
                      ("owner_restart", {"ran_s": 1.2, "backoff_s": 5}))
@@ -182,6 +186,29 @@ class TestDecodeRoute(OpenpilotTestCase):
     self.assertEqual(meta["schema"], je.SCHEMA_VERSION)
     self.assertEqual(meta["route_counts"]["counts"], {"swap": 1, "telemetry": 1, "fallback_frame": 1, "hand_back": 1, "linklost": 1})
     self.assertEqual(meta["route_counts"]["big_frames"], 2)
+
+  def test_no_jetlink_line_goes_missing(self, tmp_path):
+    # jetlink's own exception when it cannot load at all: no "jetlink: " prefix, a traceback in exc_info
+    load = json.dumps({"msg": "jetlink load failed", "ctx": {}, "level": "ERROR", "levelnum": 40,
+                       "exc_info": "Traceback (most recent call last):\n  File \"x.py\", line 1\nImportError: no module named foo\n"})
+    lines = [_log(1.0, None, raw=load),
+             _log(1.1, "manager: starting the owner", raw=json.dumps({"msg": "manager: starting jetlinkd", "level": "INFO"})),
+             _log(1.2, None, raw=json.dumps({"msg": "plain", "ctx": {"daemon": "jetlinkd"}, "level": "INFO"})),
+             _log(1.3, None, raw="{jetlink but not json"),
+             _log(1.4, "jetlink: free text"), _log(1.5, "unrelated line")]
+    seg = _write_seg(tmp_path, 0, [_model(0.05, False), *lines])
+    r = je.decode_route(str(tmp_path))
+    recs = _read(seg)
+    self.assertEqual([x["event"] for x in recs], ["load_failed", "note", "segment_summary"])
+    self.assertEqual(recs[0]["data"], {"text": "jetlink load failed", "exc": "ImportError: no module named foo"})
+    self.assertEqual(recs[0]["level"], "ERROR")
+    s = recs[-1]
+    self.assertEqual((s["unparsed"], s["unmatched"]), (1, 2))
+    mention = sum("jetlink" in m.logMessage for m in lines)
+    self.assertEqual(len(recs) - 1 + s["unparsed"] + s["unmatched"], mention)
+    self.assertEqual(r["route_counts"]["counts"], {"load_failed": 1, "note": 1})
+    assert "load-failed 1" in je.describe(r["route_counts"]), je.describe(r["route_counts"])
+    assert "unmatched 2" in je.describe(r["route_counts"])
 
   def test_idempotent(self, tmp_path):
     seg0, _, _ = self._route(tmp_path)

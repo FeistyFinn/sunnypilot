@@ -24,6 +24,7 @@ logMonoTime ns, both as in events.jsonl; the record's own values are under `data
                    then, and the drive's drop / lag counts so far
   fallback_frame   the frame a failed big model re-ran on the small one: total / link / demote / small-model ms
   big_failed       the big model failed mid-drive (the hand_back that follows says how)
+  load_failed      jetlink could not load at all (an import or setup error): the big model never ran this drive
   joined, behind,  the big model's first frame out; a host behind (`why`, e.g. held frames); modeld dropping frames
   drop_behind,       behind it; the backoff before the next attempt; the big model's build time; a ready link waiting
   next_attempt,      for a moment with nothing in control
@@ -31,11 +32,15 @@ logMonoTime ns, both as in events.jsonl; the record's own values are under `data
   frame            a slow or held frame's timings (warp / data / send / wait, the host's gpu / queue / total, ms)
   owner_restart    manager restarting jetlink's owner process after it died
   error            an exception logged by this fork's jetlink glue (hardwared, UI, sunnylink card)
-  note             any other "jetlink: ..." line, verbatim
+  note             any other line whose text starts with "jetlink", verbatim
   segment_summary  per-segment rollup (last line): record counts, hand-backs by reason, fallback-frame ms, the
-                   segment's modelV2 / big frames, lines that did not parse
+                   segment's modelV2 / big frames, `unparsed` (jetlink lines that are not JSON) and `unmatched`
+                   (JSON lines that mention jetlink but decode to no record, e.g. only in another field)
+A record whose line carries a traceback (cloudlog.exception) also has `exc`, the traceback's last line.
 logMessage only: errorLogMessage repeats the error-level lines. The line formats are jetlink's at the pinned release
-(the jetlink_repo submodule); a format jetlink changes reads as `note`, never as a wrong number.
+(the jetlink_repo submodule); a format jetlink changes reads as `note`, never as a wrong number. Nothing is dropped
+unseen: per segment, records + unparsed + unmatched == the logMessage lines that mention jetlink (transcribe_events'
+`jetlink_log_lines`).
 
 Idempotent like transcribe_events: a route is skipped only if every segment's sidecar is current (same schema, rlog
 size + mtime); otherwise the whole route is redone in one pass. Tolerant: a segment with no jetlink lines gets a
@@ -89,6 +94,7 @@ LINES: tuple[tuple[str, re.Pattern, tuple[str, ...]], ...] = (
   ("fallback_frame", re.compile(rf"^jetlink: fallback frame {_NUM} ms: link {_NUM}, demote {_NUM}, small model {_NUM}$"),
    ("total_ms", "link_ms", "demote_ms", "small_ms")),
   ("big_failed", re.compile(r"^jetlink: large model failed mid-drive"), ()),
+  ("load_failed", re.compile(r"^jetlink load failed"), ()),
   ("joined", re.compile(r"^jetlink: large model joined mid-drive"), ()),
   ("behind", re.compile(r"^jetlink: large model (.+), the small model drives from the next$"), ("why",)),
   ("drop_behind", re.compile(rf"^jetlink: modeld dropped {_NUM} % of camera frames behind the large model"), ("drop_perc",)),
@@ -137,12 +143,20 @@ def classify(msg) -> tuple[str, dict] | None:
         data[field] = value
       else:
         data[field] = _number(value)
-    if record in ("hand_back", "error", "big_failed"):
+    if record in ("hand_back", "error", "big_failed", "load_failed"):
       data["text"] = msg
     return record, data
-  if msg.startswith("jetlink: "):
+  if msg.startswith("jetlink"):   # jetlink's lines without the "jetlink: " prefix too (case-sensitive, like the probe)
     return "note", {"text": msg}
   return None
+
+
+def _exc_tail(exc_info) -> str | None:
+  """The last line of a cloudlog traceback (the exception itself), or None."""
+  if not isinstance(exc_info, str):
+    return None
+  lines = [ln.strip() for ln in exc_info.strip().splitlines() if ln.strip()]
+  return lines[-1][:300] if lines else None
 
 
 def _seg_dir(rlog: str) -> str:
@@ -184,7 +198,7 @@ def _ms(vals: list[float]) -> dict:
 
 def _new_totals() -> dict:
   return {"counts": {}, "hand_backs": dict.fromkeys(REASONS.values(), 0), "fallback_ms": [], "model_frames": 0,
-          "big_frames": 0, "unparsed": 0}
+          "big_frames": 0, "unparsed": 0, "unmatched": 0}
 
 
 def _add(tot: dict, seg: dict) -> None:
@@ -193,7 +207,7 @@ def _add(tot: dict, seg: dict) -> None:
   for k, v in seg["hand_backs"].items():
     tot["hand_backs"][k] += v
   tot["fallback_ms"] += seg["fallback_ms"]
-  for k in ("model_frames", "big_frames", "unparsed"):
+  for k in ("model_frames", "big_frames", "unparsed", "unmatched"):
     tot[k] += seg[k]
 
 
@@ -245,8 +259,12 @@ def decode_route(route: str, force: bool = False, device: str | None = None, not
         continue
       got = classify(rec.get("msg") if isinstance(rec, dict) else None)
       if got is None:
+        seg["unmatched"] += 1                     # counted, so the probe's jetlink line count never goes missing
         continue
       name, data = got
+      exc = _exc_tail(rec.get("exc_info"))
+      if exc is not None:
+        data["exc"] = exc
       records.append({"event": name, "t": round((mono - route_t0) / 1e9, 3), "mono": mono,
                       "level": rec.get("level"), "data": data})
       seg["counts"][name] = seg["counts"].get(name, 0) + 1
@@ -285,14 +303,15 @@ def describe(counts: dict | None) -> str:
   if not counts:
     return "no sidecar"
   c = counts.get("counts", {})
+  odd = f"unparsed {counts.get('unparsed', 0)}, unmatched {counts.get('unmatched', 0)}"
   if not c and not counts.get("big_frames"):
-    return f"no jetlink records, no big-model frames ({counts.get('model_frames', 0)} modelV2)"
+    return f"no jetlink records, no big-model frames ({counts.get('model_frames', 0)} modelV2; {odd})"
   hb = ", ".join(f"{k} {v}" for k, v in counts.get("hand_backs", {}).items() if v) or "none"
   fb = counts.get("fallback_ms") or {}
   return (f"big model {counts.get('big_frames', 0)}/{counts.get('model_frames', 0)} frames; swaps {c.get('swap', 0)}, " +
-          f"hand-backs {hb}, link-lost {c.get('linklost', 0)}, fallback frames {fb.get('n', 0)} " +
-          f"(p50 {fb.get('p50')} / max {fb.get('max')} ms), telemetry {c.get('telemetry', 0)}, " +
-          f"unparsed {counts.get('unparsed', 0)}")
+          f"hand-backs {hb}, link-lost {c.get('linklost', 0)}, load-failed {c.get('load_failed', 0)}, " +
+          f"fallback frames {fb.get('n', 0)} (p50 {fb.get('p50')} / max {fb.get('max')} ms), " +
+          f"telemetry {c.get('telemetry', 0)}, {odd}")
 
 
 def main(argv: list[str] | None = None) -> int:
