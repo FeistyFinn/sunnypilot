@@ -27,7 +27,10 @@ GAP_S = 0.05                # carState spacing above this starts a new contiguou
 J_LIT_LO, J_LIT_HI = 0.05, 0.15
 
 # fit / FF gates
-VTB_FIT_SAMPLES = 200        # fit's "n < 200 -> INSUFFICIENT" gate (= 2.0 s at 100 Hz)
+# VTB_FIT_SAMPLES is the live FIT meter's "ready" floor (2.0 s of usable samples at 100 Hz), NOT a fit gate: the v2
+# fit_steer_inertia estimator has no sample-count gate. It labels a fit DATA-INFORMED (observability > 1, the data
+# moved J off the prior) or PRIOR-DOMINATED (exit 2, the normal result of a drive without excitation).
+VTB_FIT_SAMPLES = 200        # live FIT meter "ready" floor (= 2.0 s at 100 Hz); a floor, not "trustworthy"
 VTB_FF_LIMIT = 2.5          # Nm — inertia FF clamp (STEER_INERTIA_TORQUE_LIMIT)
 
 # transcribe FF-engaged Schmitt trigger + deadzone-guard canary epsilon
