@@ -238,3 +238,196 @@ class TestOffroadRecheck(OpenpilotTestCase):
     assert "STOPPED" in out.getvalue()                 # not a per-route SKIP that would carry on
     assert "SKIP" not in out.getvalue()
     assert "stopped: 1 transcribed" in out.getvalue()
+
+
+# --- schema 4: the big driving model, SP events by number, the alert history, model / DM rollups ---------------------
+
+LINK_LOST_RAW = 26      # the fork's bigModelLinkLost ordinal: set by number, so these logs build on any tree's schema
+
+
+def _model(sec: float, big: bool, exec_ms: float = 30.0, drop: float = 0.0):
+  m = messaging.new_message("modelV2")
+  m.modelV2.big = big
+  m.modelV2.modelExecutionTime = exec_ms / 1e3
+  m.modelV2.frameDropPerc = drop
+  return _at(m, sec)
+
+
+def _dm(sec: float):
+  return _at(messaging.new_message("driverStateV2"), sec)
+
+
+def _sp_raw(sec: float, raws: list[int]):
+  m = messaging.new_message("onroadEventsSP")
+  evs = m.onroadEventsSP.init("events", len(raws))
+  for i, r in enumerate(raws):
+    evs[i].name = r
+  return _at(m, sec)
+
+
+def _sd_full(sec: float, enabled: bool = False, alert: str = "", text1: str = ""):
+  m = messaging.new_message("selfdriveState")
+  m.selfdriveState.enabled = enabled
+  m.selfdriveState.active = enabled
+  m.selfdriveState.alertType = alert
+  m.selfdriveState.alertText1 = text1
+  return _at(m, sec)
+
+
+def _mads(sec: float, enabled: bool, active: bool, state: str):
+  m = messaging.new_message("selfdriveStateSP")
+  m.selfdriveStateSP.mads.enabled = enabled
+  m.selfdriveStateSP.mads.active = active
+  m.selfdriveStateSP.mads.state = state
+  return _at(m, sec)
+
+
+def _log(sec: float, text: str):
+  return _at(messaging.new_message(None, valid=True, logMessage=text), sec)
+
+
+class TestBigModelEvents(OpenpilotTestCase):
+  def test_big_model_edges_carry_who_was_in_control(self, tmp_path):
+    msgs = [_cs(0.0, vego=12.0), _mads(0.001, True, True, "enabled"), _model(0.05, False, 25.0),
+            _model(0.10, True, 48.0, 0.5),                                     # swap in under MADS lateral
+            _mads(0.12, True, False, "paused"), _model(0.15, False, 26.0)]     # hand back while MADS waits paused
+    seg = _write_seg(tmp_path, 0, msgs)
+    transcribe_events.transcribe_route(seg)
+    edges = [e for e in _read(seg) if e["event"].startswith("big_model_o")]
+    self.assertEqual([e["event"] for e in edges], ["big_model_on", "big_model_off"])
+    on, off = edges
+    self.assertTrue(on["engaged"])
+    self.assertTrue(on["in_control"])
+    self.assertEqual(on["mads"], "enabled")
+    self.assertAlmostEqual(on["vego"], 12.0)
+    self.assertAlmostEqual(on["exec_ms"], 48.0, places=1)
+    self.assertAlmostEqual(on["drop_perc"], 0.5, places=2)
+    self.assertFalse(off["engaged"])          # paused MADS: not steering...
+    self.assertTrue(off["in_control"])        # ...but still in control, the rule the swap waits on
+    self.assertEqual(off["mads"], "paused")
+
+  def test_a_route_that_starts_big_is_an_edge_but_a_missing_segment_is_not(self, tmp_path):
+    seg0 = _write_seg(tmp_path, 0, [_model(0.05, True), _model(0.10, True)])
+    seg2 = _write_seg(tmp_path, 2, [_model(120.05, False), _model(120.10, False)])   # seg 1 absent
+    transcribe_events.transcribe_route(str(tmp_path))
+    self.assertEqual([e["event"] for e in _read(seg0) if e["event"].startswith("big_model_o")], ["big_model_on"])
+    self.assertEqual([e for e in _read(seg2) if e["event"].startswith("big_model_o")], [])
+
+  def test_link_lost_by_number_with_its_end_and_raw_sp_history(self, tmp_path):
+    msgs = [_mads(0.0, True, True, "enabled"), _sp_raw(0.1, []), _sp_raw(0.2, [LINK_LOST_RAW]),
+            _mads(0.25, False, False, "disabled"), _sp_raw(5.2, [])]
+    seg = _write_seg(tmp_path, 0, msgs)
+    transcribe_events.transcribe_route(seg)
+    evs = _read(seg)
+    lost = [e for e in evs if e["event"] == "big_model_link_lost"]
+    self.assertEqual(len(lost), 1)
+    self.assertTrue(lost[0]["in_control"])
+    end = [e for e in evs if e["event"] == "big_model_link_lost_end"]
+    self.assertEqual(len(end), 1)
+    self.assertAlmostEqual(end[0]["dur_s"], 5.0, places=3)
+    hist = [e for e in evs if e["event"] == "sp_events"]
+    self.assertEqual([h["raw"] for h in hist], [[LINK_LOST_RAW], []])
+    self.assertEqual(hist[0]["names"], ["bigModelLinkLost"])
+    summary = [e for e in evs if e["event"] == "segment_summary"][0]
+    self.assertEqual(summary["big_model"]["big_model_link_lost"], 1)
+
+  def test_an_sp_number_this_tree_does_not_name_is_kept_not_fatal(self, tmp_path):
+    # a drive logged by a newer tree: str(e.name) raises on this number. Every MADS service is logged first, so the
+    # storm check (which reads each SP event's name) runs over it too
+    alive = [_at(messaging.new_message("pandaStates", 1), 0.01), _cs(0.02), _at(messaging.new_message("carControl"), 0.03),
+             _sd(False, 0.04), _events_sp(0.05, [])]
+    msgs = [*alive, _mads(0.06, True, True, "enabled"), _sp_raw(0.1, [999, 1])]
+    seg = _write_seg(tmp_path, 0, msgs)
+    transcribe_events.transcribe_route(seg)
+    with open(os.path.join(seg, "events.meta.json")) as f:
+      self.assertTrue(json.load(f)["mads_monitor"])
+    hist = [e for e in _read(seg) if e["event"] == "sp_events"]
+    self.assertEqual(hist[0]["raw"], [1, 999])
+    self.assertEqual(hist[0]["names"], ["lkasDisable", "sp999"])
+
+  def test_native_big_model_events_and_their_ends(self, tmp_path):
+    msgs = [_events(0.1, []), _events(0.2, ["bigModelLoading"]), _events(5.2, []),
+            _events(6.0, ["bigModelFailed"]), _sp_raw(6.5, []), _events_sp(7.0, ["bigModelReady"]), _events_sp(7.01, [])]
+    seg = _write_seg(tmp_path, 0, msgs)
+    transcribe_events.transcribe_route(seg)
+    evs = _read(seg)
+    names = [e["event"] for e in evs if e["event"].startswith(("big_model", "modeld"))]
+    self.assertEqual(names, ["big_model_loading", "big_model_loading_end", "big_model_failed", "big_model_ready"])
+    self.assertAlmostEqual([e for e in evs if e["event"] == "big_model_loading_end"][0]["dur_s"], 5.0, places=3)
+    self.assertEqual([e for e in evs if e["event"] == "segment_summary"][0]["big_model"],
+                     {"big_model_loading": 1, "big_model_failed": 1, "modeld_lagging": 0, "big_model_ready": 1,
+                      "big_model_link_lost": 0})
+
+  def test_alert_history_records_the_devices_own_alert_names(self, tmp_path):
+    msgs = [_sd_full(0.0), _sd_full(0.1, True, "bigModelLinkLost/softDisable", "Big Model Link Lost"),
+            _sd_full(0.2, True, "bigModelLinkLost/softDisable", "Big Model Link Lost"), _sd_full(3.1)]
+    seg = _write_seg(tmp_path, 0, msgs)
+    transcribe_events.transcribe_route(seg)
+    alerts = [(e["type"], e["text1"]) for e in _read(seg) if e["event"] == "alert"]
+    self.assertEqual(alerts, [("bigModelLinkLost/softDisable", "Big Model Link Lost"), ("", "")])
+
+  def test_mads_edge_keeps_the_sp_numbers(self, tmp_path):
+    msgs = [*_step(0.0, True, events=[]), _sp_raw(0.05, [LINK_LOST_RAW]), *_step(0.1, False)]
+    seg = _write_seg(tmp_path, 0, msgs)
+    transcribe_events.transcribe_route(seg)
+    dis = [e for e in _read(seg) if e["event"] == "mads_disengage"][0]
+    self.assertEqual(dis["active_sp_raw"], [LINK_LOST_RAW])
+    assert "bigModelLinkLost" in dis["active"], dis
+
+
+class TestModelAndDmSummary(OpenpilotTestCase):
+  def test_model_timing_splits_big_and_small_and_dm_cadence(self, tmp_path):
+    models = [_model(0.05 * i, i >= 10, 50.0 if i >= 10 else 20.0, float(i % 3)) for i in range(20)]
+    dm_times = [0.05 * i for i in range(20) if i != 7]          # one missed driverStateV2: a 100 ms gap
+    seg = _write_seg(tmp_path, 0, [*models, *[_dm(t) for t in dm_times]])
+    transcribe_events.transcribe_route(seg)
+    s = [e for e in _read(seg) if e["event"] == "segment_summary"][0]
+    self.assertEqual(s["model"]["n"], 20)
+    self.assertEqual(s["model"]["big"], 10)
+    self.assertAlmostEqual(s["model"]["exec_ms"]["big"]["p50"], 50.0, places=1)
+    self.assertAlmostEqual(s["model"]["exec_ms"]["small"]["p99"], 20.0, places=1)
+    self.assertEqual(s["model"]["drop"]["max"], 2.0)
+    self.assertEqual(s["dm"]["n"], 19)
+    self.assertAlmostEqual(s["dm"]["max_gap_ms"], 100.0, places=1)
+    self.assertAlmostEqual(s["dm"]["hz"], 18 / 0.95, places=1)
+
+  def test_a_segment_without_model_or_dm_reads_as_none(self, tmp_path):
+    seg = _write_seg(tmp_path, 0, [_cs(0.01)])
+    transcribe_events.transcribe_route(seg)
+    s = [e for e in _read(seg) if e["event"] == "segment_summary"][0]
+    self.assertEqual(s["model"]["n"], 0)
+    self.assertIsNone(s["model"]["exec_ms"]["big"]["p50"])
+    self.assertEqual(s["dm"], {"n": 0, "hz": None, "max_gap_ms": None})
+
+
+class TestBigModelProvenance(OpenpilotTestCase):
+  def test_meta_counts_the_route_and_json_prints_it(self, tmp_path):
+    seg0 = _write_seg(tmp_path, 0, [_model(0.05, False), _model(0.10, True), _log(0.2, '{"msg": "jetlink: link ready"}'),
+                                    _log(0.3, '{"msg": "unrelated"}')])
+    _write_seg(tmp_path, 1, [_model(60.05, True), _sp_raw(60.1, [LINK_LOST_RAW]), _model(60.2, False)])
+    transcribe_events.transcribe_route(str(tmp_path))
+    with open(os.path.join(seg0, "events.meta.json")) as f:
+      meta = json.load(f)
+    self.assertEqual(meta["schema"], 4)
+    self.assertEqual(meta["big_model"], {"model_frames": 4, "frames": 2, "edges": 2, "loading": 0, "failed": 0,
+                                         "link_lost": 1, "jetlink_log_lines": 1})
+    out = io.StringIO()
+    with mock.patch.object(logio, "on_comma_and_not_offroad", return_value=False), \
+         mock.patch.object(transcribe_events.os, "nice"), contextlib.redirect_stdout(out):
+      rc = transcribe_events.main(["--routes", str(tmp_path), "--json"])
+    self.assertEqual(rc, 0)
+    line = json.loads([ln for ln in out.getvalue().splitlines() if ln.startswith("{")][0])
+    self.assertEqual(line["big_model"]["frames"], 2)
+    self.assertEqual(line["schema"], 4)
+
+  def test_a_schema_3_sidecar_is_redone(self, tmp_path):
+    seg = _write_seg(tmp_path, 0, [_cs(0.01)])
+    transcribe_events.transcribe_route(seg)
+    rlog = os.path.join(seg, "rlog.zst")
+    self.assertTrue(transcribe_events._seg_current(rlog))
+    with open(os.path.join(seg, "events.meta.json")) as f:
+      meta = json.load(f)
+    meta["schema"] = 3
+    with open(os.path.join(seg, "events.meta.json"), "w") as f:
+      json.dump(meta, f)
+    self.assertFalse(transcribe_events._seg_current(rlog))
