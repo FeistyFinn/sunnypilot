@@ -237,7 +237,9 @@ def identity_check(dev: dict, probe: dict[str, str], require_offroad: bool = Fal
                     "before any write, pull, panda query or reboot. Manager clears IsOffroad when it starts and writes it " +
                     "again right after, so it is unset only for that moment; while openpilot is down or still building " +
                     "it holds the LAST session's value. With gear-based ignition offroad = Park AND unbuckle the seatbelt " +
-                    "or open a door -- Park alone while belted stays onroad")
+                    "or open a door -- Park alone while belted stays onroad" +
+                    (". openpilot's manager is NOT running, so this value is stale and cannot change until openpilot " +
+                     "runs again" if probe.get("manager") == "0" else ""))
   if probe.get("offroad", "") == "1" and probe.get("manager") == "0":
     warnings.append("IsOffroad=1 but openpilot's manager is not running, so that value is the LAST session's (stale): " +
                     "openpilot is down, still building, or wedged (e.g. an AGNOS updater prompt). It does not prove the " +

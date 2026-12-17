@@ -148,6 +148,12 @@ class TestDeviceProfile(unittest.TestCase):
     for probe in (GOOD_PROBE, GOOD_PROBE.replace("manager=1\n", ""), GOOD_PROBE.replace("manager=1", "manager=0").replace("offroad=1", "offroad=0")):
       _, warnings = dp.identity_check(dp.device("new"), dp.parse_probe(probe))
       self.assertEqual(warnings, [], probe)
+    # a stale "0" (power lost while onroad, openpilot not back up) refuses, and says why it cannot clear by itself
+    stale0 = dp.parse_probe(GOOD_PROBE.replace("manager=1", "manager=0").replace("offroad=1", "offroad=0"))
+    problems, _ = dp.identity_check(dp.device("new"), stale0, require_offroad=True)
+    self.assertTrue(any("OFFROAD" in p and "manager is NOT running" in p for p in problems))
+    problems, _ = dp.identity_check(dp.device("new"), dp.parse_probe(GOOD_PROBE.replace("offroad=1", "offroad=0")), require_offroad=True)
+    self.assertFalse(any("manager is NOT running" in p for p in problems))
     rc, out, err = self._cli("check", "new", "--offroad", stdin=GOOD_PROBE.replace("manager=1", "manager=0"))
     self.assertEqual(rc, 0)
     self.assertTrue("manager=0" in out)
