@@ -10,8 +10,9 @@ import openpilot.cereal.messaging as messaging
 from openpilot.cereal import log, custom
 from opendbc.car.structs import car
 from openpilot.common.constants import CV
+from openpilot.common.realtime import DT_CTRL
 from openpilot.sunnypilot.selfdrive.selfdrived.events_base import EventsBase, Priority, ET, Alert, \
-  NoEntryAlert, ImmediateDisableAlert, EngagementAlert, AlertCallbackType, wrong_car_mode_alert
+  NoEntryAlert, SoftDisableAlert, ImmediateDisableAlert, EngagementAlert, NormalPermanentAlert, AlertCallbackType, wrong_car_mode_alert
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import resolve_pcm_long_required_max
 from openpilot.common.hardware import HARDWARE
 
@@ -74,6 +75,13 @@ def speed_limit_pre_active_alert(CP: car.CarParams, CS: car.CarState, sm: messag
     "",
     AlertStatus.normal, alert_size,
     Priority.LOW, VisualAlert.none, AudibleAlertSP.promptSingleLow, .1)
+
+
+def big_model_link_lost_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
+  # VTB: openpilot's soft_disable_alert escalation (selfdrived/events.py), kept local so this module never imports openpilot's events
+  if soft_disable_time < int(0.5 / DT_CTRL):
+    return ImmediateDisableAlert("Big Model Link Lost")
+  return SoftDisableAlert("Big Model Link Lost")
 
 
 class EventsSP(EventsBase):
@@ -258,5 +266,14 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
       "",
       AlertStatus.normal, AlertSize.small,
       Priority.LOW, VisualAlert.none, AudibleAlert.prompt, 2.),
+  },
+
+  # VTB DIVERGENCE: jetlink's big model left while something was in control, or the small model is still refilling
+  # after it left. Soft-disables openpilot (events_bridge) and MADS, and refuses entry. Never "restart the car": the
+  # link rejoins by itself
+  EventNameSP.bigModelLinkLost: {
+    ET.SOFT_DISABLE: big_model_link_lost_alert,
+    ET.NO_ENTRY: NoEntryAlert("Big Model Link Lost"),
+    ET.PERMANENT: NormalPermanentAlert("Big Model Link Lost", "Small model restarting"),
   },
 }
