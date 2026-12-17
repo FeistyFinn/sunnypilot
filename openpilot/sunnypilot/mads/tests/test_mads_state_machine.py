@@ -42,6 +42,8 @@ class MockMADS:
 
 class TestMADSStateMachine(OpenpilotTestCase):
   def setup_method(self):
+    # VTB: make_event() overwrites EVENTS_SP[0] (lkasEnable); put it back, as the test runner reuses its workers
+    self.addCleanup(EVENTS_SP.__setitem__, 0, EVENTS_SP[0])
     mocker = self._fixture("mocker")
     self.mads = MockMADS(mocker)
     self.state_machine = StateMachine(self.mads)
