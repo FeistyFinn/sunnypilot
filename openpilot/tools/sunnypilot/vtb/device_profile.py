@@ -22,9 +22,13 @@ which the public mirror strips). Shape (keys starting "_" are ignored):
 A "retired" device keeps its log_root (its historical routes stay readable) but nothing may target it.
 
 The identity guard: PROBE_CMD is a read-only remote probe (devicetree model, DongleId, DisableUpdates,
-IsOffroad, hostname, git origin, /VERSION). Its output is checked against the profile before any pull,
-param write, deploy or flash, so a stale VTB_DEVICE or a reused hotspot IP can never reach the wrong
-device. A hotspot IP is an address, not an identity.
+IsOffroad, whether openpilot's manager runs, hostname, git origin, /VERSION). Its output is checked against the
+profile before any pull, param write, deploy or flash, so a stale VTB_DEVICE or a reused hotspot IP can never
+reach the wrong device. A hotspot IP is an address, not an identity.
+
+IsOffroad is only as fresh as openpilot's manager: manager clears it at start and is its only writer, so while
+openpilot is down, still building or wedged the file holds the LAST session's value (usually "1"). The probe
+therefore also reports manager=1/0, and the check warns when IsOffroad=1 comes from a manager that is not running.
 
 CLI (runnable without PYTHONPATH):
   device_profile.py default                          # default profile name
@@ -57,9 +61,14 @@ _PROBE_FIELDS = (
   # an `echo 1 >` write reads "1" above and still lets the updater run.
   ("disable_updates_hex", "od -An -tx1 /data/params/d/DisableUpdates 2>/dev/null | tr -d ' \\n'"),
   # IsOffroad, NOT IsOnroad: upstream removed IsOnroad (#38205), so a probe of it reads empty forever and an onroad
-  # guard built on it can never trip. hardwared writes IsOffroad; it is CLEAR_ON_MANAGER_START, so it is unset while
-  # openpilot is down or still building -- the guard treats anything but "1" as NOT offroad.
+  # guard built on it can never trip. manager writes IsOffroad and is its only writer; it is CLEAR_ON_MANAGER_START,
+  # i.e. cleared when manager STARTS, not when openpilot stops. So between boot and manager start (the whole first-boot
+  # build, or an AGNOS updater wedge) the file still holds the LAST session's value, usually "1". The guard treats
+  # anything but "1" as NOT offroad, and the manager field below flags a "1" that no running manager stands behind.
   ("offroad", "cat /data/params/d/IsOffroad 2>/dev/null"),
+  # Whether openpilot's manager runs (launch_chffrplus.sh starts it as ./manager.py). The bracket keeps pgrep -f from
+  # matching this probe's own shell, whose command line carries the pattern text but not the string it matches.
+  ("manager", "pgrep -f '/[m]anager[.]py( |$)' >/dev/null && echo 1 || echo 0"),
   ("hostname", "hostname"),
   ("origin", "git -C /data/openpilot remote get-url origin 2>/dev/null"),
   ("agnos", "cat /VERSION 2>/dev/null"),
@@ -225,9 +234,14 @@ def identity_check(dev: dict, probe: dict[str, str], require_offroad: bool = Fal
                       "Re-write it offroad: printf 1 > /data/params/d/DisableUpdates")
   if require_offroad and probe.get("offroad", "") != "1":
     problems.append(f"device is not confirmed OFFROAD (IsOffroad={probe.get('offroad') or '<unset>'!r}, expected '1'): wait " +
-                    "before any write, pull, panda query or reboot. IsOffroad is cleared at every manager start, so it is " +
-                    "also unset while openpilot is down or still building. With gear-based ignition offroad = Park AND " +
-                    "unbuckle the seatbelt or open a door -- Park alone while belted stays onroad")
+                    "before any write, pull, panda query or reboot. Manager clears IsOffroad when it starts and writes it " +
+                    "again right after, so it is unset only for that moment; while openpilot is down or still building " +
+                    "it holds the LAST session's value. With gear-based ignition offroad = Park AND unbuckle the seatbelt " +
+                    "or open a door -- Park alone while belted stays onroad")
+  if probe.get("offroad", "") == "1" and probe.get("manager") == "0":
+    warnings.append("IsOffroad=1 but openpilot's manager is not running, so that value is the LAST session's (stale): " +
+                    "openpilot is down, still building, or wedged (e.g. an AGNOS updater prompt). It does not prove the " +
+                    "car is parked -- confirm P with the seatbelt unbuckled or a door open before acting")
   want_host = dev.get("hostname")
   if want_host and probe.get("hostname") and probe["hostname"] != want_host:
     warnings.append(f"hostname is {probe['hostname']!r}, the profile records {want_host!r}")
@@ -287,6 +301,7 @@ def _main(argv: list[str]) -> int:
       dongle = "dongle ok" if dev.get("dongle_id") else "dongle not on file"
       print(f"✓ {name} ({dev.get('label', name)}): model={probe.get('model')!r} {dongle} " +
             f"DisableUpdates={probe.get('disable_updates') or '-'} offroad={probe.get('offroad') or '-'} " +
+            f"manager={probe.get('manager') or '?'} " +
             f"AGNOS={probe.get('agnos') or '?'} origin={probe.get('origin') or '?'}")
     else:
       print("usage: device_profile.py {default | get <name> <field> | host <name> [key] | root <name> | " +
