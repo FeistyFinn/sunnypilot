@@ -138,6 +138,13 @@ class TestCheckVtbInvariants(unittest.TestCase):
         self.assertOnly("silent-zero tests", "has no TestCase base")
         os.remove(os.path.join(self.root, f"openpilot/selfdrive/foo/tests/test_cls{i}.py"))
 
+  def test_mixins_are_not_flagged(self):
+    _write(self.root, "openpilot/selfdrive/foo/tests/test_mixin.py",
+           "import unittest\n\n\nclass Shared:\n  def test_a(self):\n    pass\n\n\n" +
+           "class SharedTestsMixin:\n  def test_b(self):\n    pass\n\n\n" +
+           "class TestUses(Shared, unittest.TestCase):\n  pass\n")
+    self.assertEqual(self.failures(), {})
+
   def test_runner_ignored_paths_and_non_test_files_are_skipped(self):
     _write(self.root, "openpilot/tools/sim/tests/test_sim.py", "def test_x():\n  pass\n")
     _write(self.root, "openpilot/selfdrive/foo/helpers.py", "def test_like_helper():\n  pass\n")
