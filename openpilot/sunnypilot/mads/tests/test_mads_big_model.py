@@ -151,10 +151,28 @@ class TestABigModelLinkLoss(MadsTestCase):
         enabled, active = self.tick(sp=sp)
         self.assertEqual(self.mads.state, State.disabled)
         self.assertFalse(enabled or active)
+        # and says so out loud: pausing and resuming are silent, so the end would otherwise pass unnoticed
+        self.assertTrue(ET.NO_ENTRY in self.alert_types, self.alert_types)
+        alerts = self.events_sp.create_alerts(self.alert_types, [None, None, None, True, 0, None])
+        (refused,) = [a for a in alerts if a.alert_type == 'bigModelLinkLost/noEntry']
+        self.assertEqual(refused.audible_alert, log.SelfdriveState.AudibleAlert.refuse)
+        self.assertTrue("Big Model Link Lost" in (refused.alert_text_1, refused.alert_text_2), (refused.alert_text_1, refused.alert_text_2))
         # once it is gone, MADS stays off: the paused resume is no longer there to bring it back
         for _ in range(10):
           self.tick()
+          self.assertFalse(ET.NO_ENTRY in self.alert_types, self.alert_types)
         self.assertEqual(self.mads.state, State.disabled)
+
+  def test_only_a_paused_mads_ending_on_its_own_chimes(self):
+    # an engaged MADS soft-disables with the SOFT_DISABLE alert; with openpilot engaged, openpilot's alerts speak
+    self.mads.state = State.enabled
+    self.tick(sp=[EventNameSP.bigModelLinkLost])
+    self.assertFalse(ET.NO_ENTRY in self.alert_types, self.alert_types)
+    self.mads.state = State.paused
+    self.selfdrive.enabled = True
+    self.tick(sp=[EventNameSP.bigModelLinkLost])
+    self.assertEqual(self.mads.state, State.disabled)
+    self.assertFalse(ET.NO_ENTRY in self.alert_types, self.alert_types)
 
   def test_a_link_loss_that_clears_in_time_lets_mads_stay(self):
     self.mads.state = State.enabled
