@@ -207,6 +207,22 @@ class TestCheckVtbInvariants(unittest.TestCase):
     _write(self.root, ".gitmodules", JETLINK_MODULE + GITMODULES)
     self.assertOnly("params_keys.h", "not the last submodule")
 
+  def test_the_adapter_alone_means_the_tree_carries_jetlink(self):
+    # a resolution that takes upstream's .gitmodules and drops the JetlinkLink line must not read as a pre-jetlink tree
+    _write(self.root, inv.JETLINK_ADAPTER, '"""the adapter"""\n')
+    fails = self.failures()
+    self.assertEqual(list(fails), ["params_keys.h"], fails)
+    self.assertTrue(any("does not declare jetlink_repo" in e for e in fails["params_keys.h"]), fails)
+    self.assertTrue(any("JetlinkLink is not registered" in e for e in fails["params_keys.h"]), fails)
+    _replace(self.root, inv.PARAMS_KEYS, '    {"AdbEnabled"', '    {"JetlinkLink", {PERSISTENT, INT, "0"}},\n    {"AdbEnabled"')
+    self.assertOnly("params_keys.h", "does not declare jetlink_repo")
+    _write(self.root, ".gitmodules", GITMODULES + JETLINK_MODULE)
+    self.assertEqual(self.failures(), {})
+    # --no-git reads the adapter off the disk the same way
+    self.assertEqual(inv.check_params(self.root), [])
+    _write(self.root, ".gitmodules", GITMODULES)
+    self.assertEqual(len(inv.check_params(self.root)), 1)
+
   # --- MADS divergence
   def test_divergence_marker_removed(self):
     _replace(self.root, "opendbc_repo/opendbc/sunnypilot/car/tesla/carstate_ext.py", inv.DIVERGENCE_MARKER, "NOTE")

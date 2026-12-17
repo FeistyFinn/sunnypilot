@@ -14,9 +14,9 @@ guards a failure that an upstream sync has produced SILENTLY before -- CI green,
                       through others, also has a TestCase base (unittest.TestCase, *TestCase, OpenpilotTestCase).
   no pytest           upstream removed pytest from this repo: an `import pytest` under openpilot/ fails its module.
   params_keys.h       no key registered twice (a sync once auto-merged a second TeslaMadsScreenButton: it compiled, and
-                      the map kept an unspecified one); exactly one TeslaMadsScreenButton; and, once the jetlink
-                      submodule is declared, exactly one JetlinkLink, never BACKUP (a restore must not re-arm the link),
-                      with the jetlink entry kept last in .gitmodules.
+                      the map kept an unspecified one); exactly one TeslaMadsScreenButton; and, once the tree carries
+                      jetlink (its adapter, or the submodule in .gitmodules), exactly one JetlinkLink, never BACKUP (a
+                      restore must not re-arm the link), with the jetlink entry declared, and kept last, in .gitmodules.
   MADS divergence     the `>=` touch-point match (a VTB DIVERGENCE from upstream's `==`, confirmed on the car) in the
                       opendbc safety mode, its carstate twin and the panda test, the tests that lock it present and
                       upstream's `==` test absent. Taking upstream's side of that conflict reverts the storm fix.
@@ -53,6 +53,8 @@ PARAM_RE = re.compile(r'^\s*\{"([^"]+)",\s*\{([^}]*)\}', re.MULTILINE)
 EXACTLY_ONE = ("TeslaMadsScreenButton",)
 JETLINK_PATH = "jetlink_repo"
 JETLINK_PARAM = "JetlinkLink"
+# the adapter: a tree that has it carries jetlink, whatever a conflict resolution left in .gitmodules
+JETLINK_ADAPTER = "openpilot/sunnypilot/jetlink_adapter/__init__.py"
 
 # --- MADS screen-button divergence (the opendbc_repo submodule) --------------------------------------------------------
 DIVERGENCE_MARKER = "VTB DIVERGENCE"
@@ -266,10 +268,14 @@ def check_params(root: str) -> list[str]:
       errors.append(f"params: {key} is not registered in {PARAMS_KEYS}")
   sections = gitmodules_sections(root)
   jetlink = [i for i, (_, path) in enumerate(sections) if path == JETLINK_PATH]
-  if jetlink:
+  adapter = _read(root, JETLINK_ADAPTER) is not None
+  if adapter and not jetlink:
+    errors.append(f"params: {JETLINK_ADAPTER} is here but .gitmodules does not declare {JETLINK_PATH} (a conflict " +
+                  "resolution took upstream's .gitmodules?)")
+  if jetlink or adapter:
     if counts[JETLINK_PARAM] == 0:
-      errors.append(f"params: .gitmodules declares {JETLINK_PATH} but {JETLINK_PARAM} is not registered in {PARAMS_KEYS}")
-    if jetlink[-1] != len(sections) - 1:
+      errors.append(f"params: the tree carries jetlink but {JETLINK_PARAM} is not registered in {PARAMS_KEYS}")
+    if jetlink and jetlink[-1] != len(sections) - 1:
       errors.append(f"params: the {JETLINK_PATH} entry is not the last submodule in .gitmodules (keep it last)")
   for key, attrs in entries:
     if key == JETLINK_PARAM and "BACKUP" in attrs:
