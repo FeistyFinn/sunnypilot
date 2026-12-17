@@ -99,8 +99,10 @@ class StateMachine:
         elif self.state == State.paused:
           if self._events_sp.has(EventNameSP.bigModelLinkLost):
             # VTB DIVERGENCE: a big model link loss ends a paused MADS too (paused counts as in control): it must not
-            # resume by itself after the loss, so nothing steers until the driver engages again. The PERMANENT alert says why
+            # resume by itself after the loss, so nothing steers until the driver engages again. Pausing and resuming are
+            # silent, so the end is announced as a refused engagement is: the link loss's no-entry alert, with its sound
             self.state = State.disabled
+            self.add_current_alert_types(ET.NO_ENTRY)
 
           elif self.check_contains(ET.ENABLE):
             if self.check_contains(ET.NO_ENTRY):

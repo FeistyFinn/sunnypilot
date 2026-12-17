@@ -121,7 +121,7 @@ class TestBigModelLinkLost(unittest.TestCase):
         self.assertIs(type(callback_alert(callback, time_left)), kind)
 
   def test_the_permanent_alert_is_brief_and_silent(self):
-    # the only text a paused MADS sees; it goes with the event
+    # it goes with the event, whatever was engaged; a paused MADS's end is announced by the NO_ENTRY alert (mads/state.py)
     permanent = self.definition[ET.PERMANENT]
     assert isinstance(permanent, Alert)
     self.assertEqual((permanent.alert_text_1, permanent.alert_text_2), ("Big Model Link Lost", "Small model restarting"))
