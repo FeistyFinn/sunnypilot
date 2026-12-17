@@ -278,9 +278,13 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       # only the two submodules this job reads: jetlink_repo (the pin, the kit, the package) and opendbc_repo
-      # (car.capnp, which check_paths.py reads for CarControl's fields)
+      # (car.capnp, which check_paths.py reads for CarControl's fields). jetlink_repo is cloned at FULL depth (about
+      # 35 MB): at --depth 1 its main is a one-commit shallow root once main has moved past the pin, so the pin guard's
+      # merge-base --is-ancestor cannot walk from main back to the pin and fails every run.
       - name: Check out jetlink_repo and opendbc_repo
-        run: git submodule update --init --depth 1 jetlink_repo opendbc_repo
+        run: |
+          git submodule update --init jetlink_repo
+          git submodule update --init --depth 1 opendbc_repo
       - name: Link the jetlink package (as launch_chffrplus.sh does on the device)
         run: ln -sfn jetlink_repo/jetlink jetlink
       # The gitlink must be a stable release (vX.Y.Z, no prerelease suffix) of zoompilot/jetlink, on its main: never
@@ -308,7 +312,11 @@ jobs:
             echo "::error::jetlink_repo is pinned at $pin, which no stable vX.Y.Z tag names (tags there: ${at:-none}): pin a release, never edge, a prerelease or a bare commit"
             exit 1
           fi
-          git -C jetlink_repo fetch --quiet --no-tags --filter=tree:0 origin +refs/heads/main:refs/remotes/origin/main
+          # a shallow jetlink_repo (a --depth checkout) is deepened, since is-ancestor needs main's full history back to the
+          # pin; never --unshallow with --filter (git aborts with a pack-objects BUG)
+          unshallow=""
+          [ "$(git -C jetlink_repo rev-parse --is-shallow-repository)" = false ] || unshallow="--unshallow"
+          git -C jetlink_repo fetch --quiet --no-tags ${unshallow:+"$unshallow"} origin +refs/heads/main:refs/remotes/origin/main
           git -C jetlink_repo merge-base --is-ancestor "$pin" refs/remotes/origin/main || { echo "::error::$tag ($pin) is not on jetlink's main"; exit 1; }
           echo "jetlink_repo = $pin = $tag, a release on jetlink main"
           TAG="$tag" PIN="$pin" python3 -I - >> "$GITHUB_STEP_SUMMARY" <<'EOF'
