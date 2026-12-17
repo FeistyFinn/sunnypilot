@@ -1,0 +1,349 @@
+#!/usr/bin/env python3
+"""
+Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
+
+This file is part of sunnypilot and is licensed under the MIT License.
+See the LICENSE.md file in the root directory for more details.
+
+jetlink per-segment sidecars: what the big model's host link did on a drive, decoded ONCE (offline) from the rlog's
+logMessage (cloudlog) and written as `jetlink.jsonl` + `jetlink.meta.json` inside each segment dir, next to
+transcribe_events' events.jsonl. jetlink runs openpilot's big driving model on a USB-attached host and hands back to
+the small model when the link drops or the host falls behind; modelV2.big and the onroad events (transcribe_events)
+say THAT it happened, the log lines here say WHY.
+
+Records (one JSON object per line, timeline order; `t` = seconds from the route's first logged message, `mono` = raw
+logMonoTime ns, both as in events.jsonl; the record's own values are under `data`):
+  telemetry        jetlink's jetlinkTelemetry: the host's health, about 1 Hz while the big model drives (a host may
+                   send none)
+  send             jetlink's jetlinkSend: the link's send timings, about 1 Hz
+  swap, demote,    this fork's own events (cloudlog jetlink_swap / jetlink_demote / jetlink_linklost / jetlink_offer
+  linklost, offer,   from selfdrived, jetlink_ios_reverted from hardwared): who was in control, how long the big
+  ios_reverted       model had driven, the drop rate
+  hand_back        jetlink's reason for a hand-back: `reason` lost (the link dropped) / behind (the host fell behind) /
+                   not_finite (a NaN or inf output) / not_up (a built model failed to come up), the USB port's state
+                   then, and the drive's drop / lag counts so far
+  fallback_frame   the frame a failed big model re-ran on the small one: total / link / demote / small-model ms
+  big_failed       the big model failed mid-drive (the hand_back that follows says how)
+  joined, behind,  the big model's first frame out; a host behind (`why`, e.g. held frames); modeld dropping frames
+  drop_behind,       behind it; the backoff before the next attempt; the big model's build time; a ready link waiting
+  next_attempt,      for a moment with nothing in control
+  built, waiting
+  frame            a slow or held frame's timings (warp / data / send / wait, the host's gpu / queue / total, ms)
+  owner_restart    manager restarting jetlink's owner process after it died
+  error            an exception logged by this fork's jetlink glue (hardwared, UI, sunnylink card)
+  note             any other "jetlink: ..." line, verbatim
+  segment_summary  per-segment rollup (last line): record counts, hand-backs by reason, fallback-frame ms, the
+                   segment's modelV2 / big frames, lines that did not parse
+logMessage only: errorLogMessage repeats the error-level lines. The line formats are jetlink's at the pinned release
+(the jetlink_repo submodule); a format jetlink changes reads as `note`, never as a wrong number.
+
+Idempotent like transcribe_events: a route is skipped only if every segment's sidecar is current (same schema, rlog
+size + mtime); otherwise the whole route is redone in one pass. Tolerant: a segment with no jetlink lines gets a
+sidecar holding only its summary, a line that is not JSON is counted, never fatal.
+
+Usage (OFFLINE, on the Mac -- on a comma it refuses unless IsOffroad == 1 and re-checks before every segment):
+  .venv/bin/python openpilot/tools/sunnypilot/vtb/jetlink_events.py --routes <route> [<route> ...]
+  .venv/bin/python openpilot/tools/sunnypilot/vtb/jetlink_events.py --all [--device <name>]
+  .venv/bin/python openpilot/tools/sunnypilot/vtb/jetlink_events.py --routes <route> --force --json
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+
+# --- bootstrap: make 'openpilot' resolve to this repo root regardless of dir name ---
+_REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+try:
+  import openpilot  # noqa: F401
+except ModuleNotFoundError:
+  import types
+  _pkg = types.ModuleType("openpilot")
+  _pkg.__path__ = [_REPO]
+  sys.modules["openpilot"] = _pkg
+
+import numpy as np
+
+from openpilot.tools.lib.logreader import LogReader
+from openpilot.tools.sunnypilot.vtb import logio
+from openpilot.tools.sunnypilot.vtb.live_watch import resolve_replay
+
+SCHEMA_VERSION = 1
+EXIT_NOT_OFFROAD = 3  # the comma stopped being confirmed offroad mid-run (the rest was NOT decoded)
+_JSONL = "jetlink.jsonl"
+_META = "jetlink.meta.json"
+
+# structured cloudlog events -> record names: jetlink's own (modeld) and this fork's (selfdrived, hardwared)
+STRUCTURED = {"jetlinkTelemetry": "telemetry", "jetlinkSend": "send", "jetlink_swap": "swap", "jetlink_demote": "demote",
+              "jetlink_linklost": "linklost", "jetlink_offer": "offer", "jetlink_ios_reverted": "ios_reverted"}
+# jetlink's demote reasons, as its log says them (jetlink/openpilot/joining.py LOST / BEHIND / BAD_OUTPUT / NOT_UP)
+REASONS = {"lost jetlink": "lost", "jetlink fell behind": "behind", "jetlink output not finite": "not_finite",
+           "could not bring up the large model": "not_up"}
+_NUM = r"(-?\d+(?:\.\d+)?)"
+# (record, pattern, field names) for jetlink's own warning lines, first match wins
+LINES: tuple[tuple[str, re.Pattern, tuple[str, ...]], ...] = (
+  ("hand_back", re.compile(r"^jetlink: (" + "|".join(map(re.escape, REASONS)) + r"), (.*); drop (\d+), lag (\d+) this drive$"),
+   ("reason", "port", "drops", "lags")),
+  ("fallback_frame", re.compile(rf"^jetlink: fallback frame {_NUM} ms: link {_NUM}, demote {_NUM}, small model {_NUM}$"),
+   ("total_ms", "link_ms", "demote_ms", "small_ms")),
+  ("big_failed", re.compile(r"^jetlink: large model failed mid-drive"), ()),
+  ("joined", re.compile(r"^jetlink: large model joined mid-drive"), ()),
+  ("behind", re.compile(r"^jetlink: large model (.+), the small model drives from the next$"), ("why",)),
+  ("drop_behind", re.compile(rf"^jetlink: modeld dropped {_NUM} % of camera frames behind the large model"), ("drop_perc",)),
+  ("next_attempt", re.compile(rf"^jetlink: next attempt in {_NUM} s \(failure (\d+), link held {_NUM} s, drop (\d+), lag (\d+) this drive\)$"),
+   ("delay_s", "failure", "held_s", "drops", "lags")),
+  ("built", re.compile(rf"^jetlink: built the large model state in {_NUM} ms$"), ("ms",)),
+  ("waiting", re.compile(r"^jetlink: link ready, waiting for a window to swap"), ()),
+  ("frame", re.compile(rf"^jetlink: frame (\d+) warp {_NUM} data {_NUM} send {_NUM} wait {_NUM} ms(, held [^;]*)?; " +
+                       rf"server gpu {_NUM} queue {_NUM} total {_NUM} ms"),
+   ("frame", "warp_ms", "data_ms", "send_ms", "wait_ms", "held", "server_gpu_ms", "server_queue_ms", "server_total_ms")),
+  ("owner_restart", re.compile(rf"^jetlinkd died {_NUM} s after it started, starting it again in {_NUM} s$"), ("ran_s", "backoff_s")),
+  ("error", re.compile(r"^(?:jetlink_(?:hw|ui): |sunnylinkd\.jetlink_card)"), ()),
+)
+
+
+def _number(text: str):
+  try:
+    return int(text)
+  except ValueError:
+    try:
+      return float(text)
+    except ValueError:
+      return text
+
+
+def classify(msg) -> tuple[str, dict] | None:
+  """A decoded cloudlog `msg` -> (record name, data), or None when it is not jetlink's."""
+  if isinstance(msg, dict):
+    name = msg.get("event")
+    if name in STRUCTURED:
+      return STRUCTURED[name], {k: v for k, v in msg.items() if k != "event"}
+    return None
+  if not isinstance(msg, str) or "jetlink" not in msg:
+    return None
+  for record, pattern, fields in LINES:
+    m = pattern.match(msg)
+    if m is None:
+      continue
+    data: dict = {}
+    for field, value in zip(fields, m.groups(), strict=False):
+      if field == "reason":
+        data[field] = REASONS[value]
+      elif field == "held":
+        data[field] = value is not None
+      elif field in ("port", "why"):
+        data[field] = value
+      else:
+        data[field] = _number(value)
+    if record in ("hand_back", "error", "big_failed"):
+      data["text"] = msg
+    return record, data
+  if msg.startswith("jetlink: "):
+    return "note", {"text": msg}
+  return None
+
+
+def _seg_dir(rlog: str) -> str:
+  return os.path.dirname(rlog)
+
+
+def _seg_current(rlog: str) -> bool:
+  sd = _seg_dir(rlog)
+  try:
+    with open(os.path.join(sd, _META)) as f:
+      meta = json.load(f)
+    st = os.stat(rlog)
+  except (OSError, ValueError):
+    return False
+  return (os.path.exists(os.path.join(sd, _JSONL)) and meta.get("schema") == SCHEMA_VERSION
+          and meta.get("rlog_size") == st.st_size and abs(meta.get("rlog_mtime", -1.0) - st.st_mtime) < 1e-6)
+
+
+def _write_sidecar(seg_dir: str, rlog: str, records: list[dict], extra: dict) -> None:
+  """Atomically write jetlink.jsonl + jetlink.meta.json (write-tmp then os.replace)."""
+  path = os.path.join(seg_dir, _JSONL)
+  with open(path + ".tmp", "w") as f:
+    for r in records:
+      f.write(json.dumps(r, separators=(",", ":"), default=str) + "\n")
+  os.replace(path + ".tmp", path)
+  st = os.stat(rlog)
+  meta = {"schema": SCHEMA_VERSION, "rlog_size": st.st_size, "rlog_mtime": st.st_mtime, "n_records": len(records), **extra}
+  path = os.path.join(seg_dir, _META)
+  with open(path + ".tmp", "w") as f:
+    json.dump(meta, f, default=str)
+  os.replace(path + ".tmp", path)
+
+
+def _ms(vals: list[float]) -> dict:
+  a = np.asarray(vals, dtype=float)
+  return {"n": len(a), "p50": round(float(np.percentile(a, 50)), 1) if len(a) else None,
+          "max": round(float(a.max()), 1) if len(a) else None}
+
+
+def _new_totals() -> dict:
+  return {"counts": {}, "hand_backs": dict.fromkeys(REASONS.values(), 0), "fallback_ms": [], "model_frames": 0,
+          "big_frames": 0, "unparsed": 0}
+
+
+def _add(tot: dict, seg: dict) -> None:
+  for k, v in seg["counts"].items():
+    tot["counts"][k] = tot["counts"].get(k, 0) + v
+  for k, v in seg["hand_backs"].items():
+    tot["hand_backs"][k] += v
+  tot["fallback_ms"] += seg["fallback_ms"]
+  for k in ("model_frames", "big_frames", "unparsed"):
+    tot[k] += seg[k]
+
+
+def _public(tot: dict) -> dict:
+  return {**{k: v for k, v in tot.items() if k != "fallback_ms"}, "fallback_ms": _ms(tot["fallback_ms"])}
+
+
+def decode_route(route: str, force: bool = False, device: str | None = None, not_offroad=None) -> dict:
+  """Decode every segment of one route in one pass and write each segment's sidecar. Skips iff every segment is
+  current. `not_offroad` (default logio.on_comma_and_not_offroad) is re-checked before each segment: True raises
+  logio.NotOffroadError and writes nothing for this route."""
+  not_offroad = not_offroad or logio.on_comma_and_not_offroad
+  paths = resolve_replay(route, device)
+  if not paths:
+    raise SystemExit(f"no rlog.zst found for {route}")
+  if not force and all(_seg_current(p) for p in paths):
+    return {"route": route, "skipped": True, "n_segs": len(paths), **route_meta(route, device)}
+  dev_name = logio.device_of(paths[0])
+  route_t0 = None
+  route_tot = _new_totals()
+  outputs: list[tuple[str, str, list[dict]]] = []
+  for seg_idx, rlog in enumerate(paths):
+    sd = _seg_dir(rlog)
+    if not_offroad():
+      raise logio.NotOffroadError(f"the comma is no longer confirmed offroad (IsOffroad != 1) -- stopped before {os.path.basename(sd)}")
+    records: list[dict] = []
+    seg = _new_totals()
+    seg_mono0 = None
+    for msg in LogReader([rlog], sort_by_time=True):
+      mono = msg.logMonoTime
+      w = msg.which()
+      if route_t0 is None:
+        route_t0 = mono
+      if seg_mono0 is None and w != "initData":   # every segment's initData carries the ROUTE start
+        seg_mono0 = mono
+      if w == "modelV2":
+        seg["model_frames"] += 1
+        seg["big_frames"] += int(bool(msg.modelV2.big))
+        continue
+      if w != "logMessage":
+        continue
+      text = msg.logMessage
+      if "jetlink" not in text:
+        continue
+      try:
+        rec = json.loads(text)
+      except ValueError:
+        seg["unparsed"] += 1
+        continue
+      got = classify(rec.get("msg") if isinstance(rec, dict) else None)
+      if got is None:
+        continue
+      name, data = got
+      records.append({"event": name, "t": round((mono - route_t0) / 1e9, 3), "mono": mono,
+                      "level": rec.get("level"), "data": data})
+      seg["counts"][name] = seg["counts"].get(name, 0) + 1
+      if name == "hand_back":
+        seg["hand_backs"][data["reason"]] += 1
+      elif name == "fallback_frame" and isinstance(data.get("total_ms"), (int, float)):
+        seg["fallback_ms"].append(float(data["total_ms"]))
+    seg_t = round((seg_mono0 - route_t0) / 1e9, 3) if (seg_mono0 is not None and route_t0 is not None) else 0.0
+    records.append({"event": "segment_summary", "seg": os.path.basename(sd), "seg_idx": seg_idx, "t": seg_t,
+                    "mono": seg_mono0, **_public(seg)})
+    _add(route_tot, seg)
+    outputs.append((sd, rlog, records))
+
+  route_counts = _public(route_tot)
+  for sd, rlog, records in outputs:
+    _write_sidecar(sd, rlog, records, {"route": route, "seg": os.path.basename(sd), "device": dev_name,
+                                       "route_counts": route_counts})
+  return {"route": route, "skipped": False, "n_segs": len(paths), "device": dev_name, "route_counts": route_counts}
+
+
+def route_meta(route: str, device: str | None = None) -> dict:
+  """The route-level part of an already-written sidecar (its first segment's jetlink.meta.json); {} if none."""
+  paths = resolve_replay(route, device)
+  if not paths:
+    return {}
+  try:
+    with open(os.path.join(_seg_dir(paths[0]), _META)) as f:
+      meta = json.load(f)
+  except (OSError, ValueError):
+    return {}
+  return {k: meta.get(k) for k in ("schema", "device", "route_counts")}
+
+
+def describe(counts: dict | None) -> str:
+  """One line for a route's counts."""
+  if not counts:
+    return "no sidecar"
+  c = counts.get("counts", {})
+  if not c and not counts.get("big_frames"):
+    return f"no jetlink records, no big-model frames ({counts.get('model_frames', 0)} modelV2)"
+  hb = ", ".join(f"{k} {v}" for k, v in counts.get("hand_backs", {}).items() if v) or "none"
+  fb = counts.get("fallback_ms") or {}
+  return (f"big model {counts.get('big_frames', 0)}/{counts.get('model_frames', 0)} frames; swaps {c.get('swap', 0)}, " +
+          f"hand-backs {hb}, link-lost {c.get('linklost', 0)}, fallback frames {fb.get('n', 0)} " +
+          f"(p50 {fb.get('p50')} / max {fb.get('max')} ms), telemetry {c.get('telemetry', 0)}, " +
+          f"unparsed {counts.get('unparsed', 0)}")
+
+
+def main(argv: list[str] | None = None) -> int:
+  ap = argparse.ArgumentParser(description="Decode jetlink's log lines per segment into jetlink.jsonl sidecars (offline).")
+  ap.add_argument("--routes", nargs="*", default=None, help="route names / seg dirs / rlog paths")
+  ap.add_argument("--all", action="store_true", help="every local drive")
+  ap.add_argument("--force", action="store_true", help="redo even if the sidecar is up-to-date")
+  ap.add_argument("--device", default=None, help="device profile whose log root to use (default: every profile root)")
+  ap.add_argument("--json", action="store_true", help="also print one JSON line per route with its counts")
+  args = ap.parse_args(argv)
+
+  # SAFETY: a full decode is CPU-heavy. Never on a MOVING comma (commIssue -> openpilot disengages).
+  if logio.on_comma_and_not_offroad():
+    raise SystemExit("jetlink_events: refusing to run on a comma that is not confirmed offroad (IsOffroad != 1) -- it " +
+                     "may be MOVING. Run it offline on the Mac.")
+  try:
+    os.nice(10)
+  except OSError:
+    pass
+
+  if args.all:
+    routes = logio.list_local_routes(device=args.device)
+  elif args.routes:
+    routes = args.routes
+  else:
+    raise SystemExit("jetlink_events: pass --routes <route...> or --all")
+  if not routes:
+    raise SystemExit("jetlink_events: no routes found")
+
+  n_done = n_skip = n_err = 0
+  for route in routes:
+    try:
+      r = decode_route(route, force=args.force, device=args.device)
+    except logio.NotOffroadError as e:
+      print(f"{route}: STOPPED -- {e}", flush=True)
+      print(f"\nstopped: {n_done} decoded, {n_skip} up-to-date, {n_err} skipped; this route and the rest NOT decoded", flush=True)
+      return EXIT_NOT_OFFROAD
+    except (SystemExit, Exception) as e:           # one bad route must not abort an --all run
+      print(f"{route}: SKIP -- {e}", flush=True)
+      n_err += 1
+      continue
+    state = "up-to-date" if r["skipped"] else "decoded"
+    print(f"{route}: {r['n_segs']} seg(s) {state} -- {describe(r.get('route_counts'))}", flush=True)
+    n_skip += int(r["skipped"])
+    n_done += int(not r["skipped"])
+    if args.json:
+      print(json.dumps({"route": route, "n_segs": r["n_segs"], "device": r.get("device"),
+                        "route_counts": r.get("route_counts")}, separators=(",", ":")), flush=True)
+  print(f"\ndone: {n_done} decoded, {n_skip} up-to-date, {n_err} skipped", flush=True)
+  return 0
+
+
+if __name__ == "__main__":
+  raise SystemExit(main())
