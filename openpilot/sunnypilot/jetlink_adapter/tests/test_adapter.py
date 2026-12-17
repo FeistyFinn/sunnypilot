@@ -18,8 +18,11 @@ from unittest import mock
 
 import jetlink
 import jetlink.openpilot as jl
+from jetlink.comma import gadget
+from jetlink.comma import root as jl_root
 from jetlink.openpilot import ahead
 from jetlink.openpilot import hooks as jl_hooks
+from jetlink.openpilot import status as jl_status
 from jetlink.openpilot.interface import PORT_MODES, OwnerConfig, load_adapter
 from jetlink.openpilot.settings import FileParams, Settings
 from jetlink.openpilot.stock import Stock
@@ -56,7 +59,9 @@ class AdapterTestCase(OpenpilotTestCase):
 
   def setUp(self):
     super().setUp()
-    for patch in (mock.patch.object(jetlink_adapter, '_hooks', None), mock.patch.object(jetlink_adapter, '_device_model', MICI)):
+    # a hook that binds points jetlink.comma's log at cloudlog (parts.for_this_process): put the worker's own back
+    for patch in (mock.patch.object(jetlink_adapter, '_hooks', None), mock.patch.object(jetlink_adapter, '_device_model', MICI),
+                  mock.patch.object(gadget, 'log', gadget.log), mock.patch.object(jl_root, 'log', jl_root.log)):
       patch.start()
       self.addCleanup(patch.stop)
     threads = threading.active_count()
@@ -64,6 +69,37 @@ class AdapterTestCase(OpenpilotTestCase):
 
   def set_link(self, value: int) -> None:
     Params().put(KEYS.link, value, block=True)
+
+  def no_jetson(self) -> None:
+    """For a test whose hooks bind: jetlink's records and the port's sysfs files moved to files of this test's own,
+    none of them there, no chestnut and no Jetson on the port. A bound shutdown_step() removes a power-off request it
+    did not write, which on a comma would be a real owner's."""
+    tmp = tempfile.TemporaryDirectory()
+    self.addCleanup(tmp.cleanup)
+    moved = [name for name, value in list(vars(gadget).items())
+             if isinstance(value, Path) and str(value).startswith(('/dev/', '/sys/'))]
+    self.assertTrue('SHUTDOWN_REQUEST' in moved, moved)
+    for patch in (*(mock.patch.object(gadget, name, Path(tmp.name) / name) for name in moved),
+                  mock.patch.object(jl_status.Presence, 'present', return_value=False),
+                  mock.patch('openpilot.selfdrive.modeld.helpers.chestnut_present', return_value=False)):
+      patch.start()
+      self.addCleanup(patch.stop)
+    self.shutdown_request = gadget.SHUTDOWN_REQUEST
+
+  def assert_refused(self) -> None:
+    """Every hook answers as the link off, through this process's real Hooks: status() included, which jetlink itself
+    answers with the link off; and shutdown_step(), which stays jetlink's, as the link off with no Jetson there."""
+    self.assertIs(jetlink_adapter.link_on(), False)
+    self.assertIs(jetlink_adapter.should_run(True, Params(), None), False)
+    self.assertIsNone(jetlink_adapter.status())
+    self.assertIs(jetlink_adapter.prepare(False), False)
+    model = object()
+    self.assertIs(jetlink_adapter.attach(model, object(), 1344, 760), model)
+    self.assertIs(jetlink_adapter.handed_over(model), False)
+    self.assertIs(jetlink_adapter.shutdown_step(False, 'test'), False)
+    self.assertIs(jetlink_adapter.shutdown_step(True, 'test'), True)
+    self.assertFalse(self.shutdown_request.exists(), 'a refused link asked for the Jetson to power off')
+    self.assertIsInstance(jetlink_adapter.hooks(), jl_hooks.Hooks, 'refused by link_on(), not by a broken jetlink')
 
 
 class TestTheInterface(AdapterTestCase):
@@ -174,30 +210,45 @@ class TestTheLinkModes(AdapterTestCase):
         self.assertEqual(jetlink_adapter.reason(), why)
 
   def test_the_wifi_link_is_refused_at_every_hook(self):
+    self.no_jetson()
     self.set_link(3)
     self.assertEqual(jetlink_adapter.reason(), "Wi-Fi link mode is disabled on this build")
-    with mock.patch('openpilot.selfdrive.modeld.helpers.chestnut_present', return_value=False):
-      self.assertIs(jetlink_adapter.should_run(True, Params(), None), False)
-      self.assertIs(jetlink_adapter.prepare(False), False)
-      model = object()
-      self.assertIs(jetlink_adapter.attach(model, object(), 1344, 760), model)
-    self.assertIsInstance(jetlink_adapter.hooks(), jl_hooks.Hooks, 'refused by link_on(), not by a broken jetlink')
+    self.assert_refused()
+    # what the status() gate hides: jetlink, which runs the Wi-Fi link, would show it as on
+    self.assertTrue(jetlink_adapter.hooks().status().enabled)
 
   def test_any_other_device_is_refused_and_told_why(self):
+    self.no_jetson()
     for model in (OTHER_DEVICE, ''):
-      with self.subTest(model=model), mock.patch.object(jetlink_adapter, '_device_model', model):
-        self.assertFalse(jetlink_adapter.supported_device())
-        for value in (1, 2):
+      for value in (1, 2):
+        with self.subTest(model=model, link=value), mock.patch.object(jetlink_adapter, '_device_model', model), \
+             mock.patch.object(jetlink_adapter, '_hooks', None):
+          self.assertFalse(jetlink_adapter.supported_device())
           self.set_link(value)
-          self.assertIs(jetlink_adapter.link_on(), False)
           self.assertIs(jetlink_adapter.link_holds_port(), False)
           self.assertEqual(jetlink_adapter.reason(), "Jetlink is supported on the comma 4 only in this fork")
-          with mock.patch('openpilot.selfdrive.modeld.helpers.chestnut_present', return_value=False):
-            self.assertIs(jetlink_adapter.should_run(True, Params(), None), False)
+          self.assert_refused()
+          # jetlink knows nothing of the device: it would show a link that is on and holds the port
+          self.assertTrue(jetlink_adapter.hooks().status().holds_port)
+      with mock.patch.object(jetlink_adapter, '_device_model', model):
         self.set_link(3)
         self.assertEqual(jetlink_adapter.reason(), jetlink_adapter.WIFI_REFUSED)
         self.set_link(0)
         self.assertIsNone(jetlink_adapter.reason())
+
+  def test_the_status_is_jetlinks_only_for_a_link_this_fork_runs(self):
+    self.no_jetson()
+    for device in (MICI, OTHER_DEVICE):
+      for value, mode in enumerate(jetlink_adapter.MODES):
+        with self.subTest(device=device, mode=mode), mock.patch.object(jetlink_adapter, '_device_model', device), \
+             mock.patch.object(jetlink_adapter, '_hooks', None):
+          self.set_link(value)
+          status = jetlink_adapter.status()
+          if device == MICI and mode in PORT_MODES:
+            self.assertIsInstance(status, jl_status.Status)
+            self.assertEqual((status.enabled, status.mode, status.holds_port), (True, mode, True))
+          else:
+            self.assertIsNone(status)
 
   def test_the_device_is_read_off_the_devicetree_once(self):
     with tempfile.TemporaryDirectory() as tmp:
