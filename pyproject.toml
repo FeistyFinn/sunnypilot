@@ -182,7 +182,7 @@ replace-imports-with-any = ["capnp", "capnp.**"]
 allowed-unresolved-imports = ["metadrive.**", "panda3d.**", "av", "cv2", "evdev", "ultimate_provisioning"]
 
 [tool.ty.environment]
-extra-paths = ["opendbc_repo", "tinygrad_repo", "rednose_repo", "teleoprtc_repo"]
+extra-paths = ["opendbc_repo", "tinygrad_repo", "rednose_repo", "teleoprtc_repo", "jetlink_repo"]
 
 [tool.uv]
 python-preference = "only-managed"
