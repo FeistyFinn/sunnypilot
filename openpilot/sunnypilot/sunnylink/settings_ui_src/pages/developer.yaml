@@ -23,6 +23,31 @@ sections:
     widget: toggle
     blocked: true
     title: Enable SSH
+  # VTB: jetlink. Read-only here (sunnylinkd refuses every Jetlink key); sunnylinkd replaces the description with
+  # the link's live status line (jetlink_card.py). Never offer 3, the Wi-Fi link: this fork refuses it
+  - key: JetlinkLink
+    widget: multiple_button
+    blocked: true
+    title: Jetlink (big model on a USB host)
+    description: Runs the big driving model on a host plugged into the comma 4's USB-C port. Read-only here -- set it on
+      the comma 4 in settings, jetlink, while parked.
+    details: |-
+      Jetlink runs openpilot's big driving model on a host plugged into the comma 4's USB-C port. The small model drives until the big one is ready, and again whenever the link is lost. If the link is lost while openpilot or MADS is steering, openpilot alerts and disengages.
+
+      Before a drive:
+      - USB is for a Mac or another host jetlink supports. iOS device is for a supported iOS device.
+      - Keep the jetlink app open and on screen on the host for the whole drive.
+      - Turn off automatic updates for the jetlink app in TestFlight, so the app and the comma stay on matching versions.
+      - Choose iOS device only while the comma's Wi-Fi is not on the iOS link's network. If it is, the comma switches the link back to USB while parked and says so.
+
+      Change the link on the comma 4 (settings, jetlink) while parked. This page shows it but cannot change it.
+    options:
+    - value: 0
+      label: 'Off'
+    - value: 1
+      label: USB
+    - value: 2
+      label: iOS device
   - key: JoystickDebugMode
     widget: toggle
     title: Joystick Debug Mode

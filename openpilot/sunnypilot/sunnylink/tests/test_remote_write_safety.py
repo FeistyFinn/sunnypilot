@@ -36,9 +36,15 @@ start, card reads TeslaMadsScreenButton before selfdrived's MADS does, so a writ
 can leave selfdrived's MADS-limited decision differing from the alternativeExperience card handed the panda. The
 finger count cannot split that way (both halves come from the one CarParamsSP), and the brake-mode split can only
 make openpilot stricter than the panda: card persists Disengage for a limited car before selfdrived reads it.
+
+jetlink's keys are the opposite case, and TestJetlinkRemoteWrite holds them: jetlink re-reads JetlinkLink every half
+second, onroad too, so a remote write while driving would hand the big model back (a soft-disable while openpilot or
+MADS steers), and a restore could bring the iOS device link up while the comma's Wi-Fi uses jetlink's iOS link subnet. So sunnylinkd refuses
+every jetlink key, and none is BACKUP.
 """
 import ast
 import base64
+import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -57,7 +63,7 @@ from opendbc.sunnypilot.car.interfaces import setup_interfaces as opendbc_setup_
 from opendbc.sunnypilot.car.tesla.values import MadsScreenButtonType, TeslaFlagsSP, TeslaSafetyFlagsSP
 from openpilot.cereal import custom
 from openpilot.common.parameterized import parameterized
-from openpilot.common.params import Params
+from openpilot.common.params import Params, ParamKeyFlag, ParamKeyType
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.selfdrive.car.helpers import convert_to_capnp
 from openpilot.selfdrive.selfdrived.events import Events
@@ -65,7 +71,9 @@ from openpilot.sunnypilot.mads.helpers import MadsSteeringModeOnBrake, set_alter
 from openpilot.sunnypilot.mads.mads import ModularAssistiveDrivingSystem
 from openpilot.sunnypilot.selfdrive.car.interfaces import initialize_params
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
+from openpilot.sunnypilot import jetlink_adapter
 from openpilot.sunnypilot.sunnylink.athena import sunnylinkd
+from openpilot.sunnypilot.sunnylink.backups.manager import BackupManagerSP
 from openpilot.system.manager.process_config import managed_processes
 
 INIT_TIME_KEYS = frozenset({"TeslaCoopSteering", "TeslaCoopSteeringInertiaJ", "TeslaMadsScreenButton"})
@@ -283,6 +291,49 @@ class TestRemoteCyclePremise(OpenpilotTestCase):
     backup_manager = managed_processes["backup_manager"]
     assert backup_manager.should_run(False, params, None), "sunnylink-ready fixture is wrong: restore never runs at all"
     assert not backup_manager.should_run(True, params, None)
+
+
+def _jetlink_keys(params: Params) -> set[str]:
+  return {k.decode() for k in params.all_keys() if b"Jetlink" in k}
+
+
+class TestJetlinkRemoteWrite(OpenpilotTestCase):
+  def test_every_jetlink_key_is_refused_remotely(self, monkeypatch):
+    params = Params()
+    monkeypatch.setattr(sunnylinkd, "params", params)
+    keys = sorted(jetlink_adapter.REMOTE_BLOCKED)
+    assert "JetlinkLink" in keys
+    assert set(keys) == _jetlink_keys(params), "every declared jetlink key is refused, and every refused one declared"
+    assert set(keys) <= sunnylinkd.BLOCKED_PARAMS
+
+    before, remote = {}, {}
+    for key in keys:
+      if params.get_type(key) == ParamKeyType.INT:
+        before[key], remote[key] = 1, _b64(2)
+      else:
+        before[key], remote[key] = {"kept": True}, _b64(json.dumps({"kept": False}))
+      params.put(key, before[key], block=True)
+    params.put_bool("ShowDebugInfo", False, block=True)
+
+    sunnylinkd.saveParams({**remote, "ShowDebugInfo": _b64(1)})
+    assert {key: params.get(key) for key in keys} == before
+    assert params.get_bool("ShowDebugInfo"), "saveParams wrote nothing at all, so the refusals above prove nothing"
+
+  def test_no_jetlink_key_is_backed_up(self):
+    params = Params()
+    backed_up = {k.decode() for k in params.all_keys(ParamKeyFlag.BACKUP)}
+    assert "IsMetric" in backed_up, "the BACKUP listing is broken"
+    assert "JetlinkLink" in _jetlink_keys(params)
+    assert not _jetlink_keys(params) & backed_up
+
+  def test_a_restore_leaves_the_link_alone(self):
+    """BackupManagerSP._apply_config restores only BACKUP keys; built without its PubMaster and API."""
+    params = Params()
+    params.put("JetlinkLink", 1, block=True)
+    params.put_bool("IsMetric", False, block=True)
+    BackupManagerSP._apply_config(SimpleNamespace(params=params), {"JetlinkLink": _b64(2), "IsMetric": _b64(1)})  # ty: ignore[invalid-argument-type]
+    assert params.get("JetlinkLink") == 1
+    assert params.get_bool("IsMetric"), "the restore restored nothing, so the link staying put proves nothing"
 
 
 class TestInitTimeReaders(OpenpilotTestCase):
