@@ -41,6 +41,8 @@ class Helper:
 PARAMS = '''inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"AdbEnabled", {PERSISTENT | BACKUP, BOOL}},
     {"TeslaMadsScreenButton", {PERSISTENT | BACKUP, INT, "0"}},
+    {"TeslaRightScrollTiltLeft", {PERSISTENT | BACKUP, INT, "1"}},
+    {"TeslaRightScrollTiltRight", {PERSISTENT | BACKUP, INT, "2"}},
 };
 '''
 GITMODULES = '[submodule "opendbc"]\n  path = opendbc_repo\n  url = https://example.com/opendbc.git\n'
@@ -195,6 +197,13 @@ class TestCheckVtbInvariants(unittest.TestCase):
     _replace(self.root, inv.PARAMS_KEYS, '"TeslaMadsScreenButton"', '"TeslaMadsScreenButtonX"')
     self.assertOnly("params_keys.h", "TeslaMadsScreenButton is not registered")
 
+  def test_missing_tilt_key(self):
+    for key in ("TeslaRightScrollTiltLeft", "TeslaRightScrollTiltRight"):
+      with self.subTest(key=key):
+        _replace(self.root, inv.PARAMS_KEYS, f'"{key}"', f'"{key}X"')
+        self.assertOnly("params_keys.h", f"{key} is not registered")
+        _replace(self.root, inv.PARAMS_KEYS, f'"{key}X"', f'"{key}"')
+
   def test_jetlink_link_param(self):
     _write(self.root, ".gitmodules", GITMODULES + JETLINK_MODULE)
     self.assertOnly("params_keys.h", "JetlinkLink is not registered")
@@ -231,6 +240,16 @@ class TestCheckVtbInvariants(unittest.TestCase):
   def test_ge_match_reverted_to_eq(self):
     _replace(self.root, "opendbc_repo/opendbc/safety/modes/tesla.h", "data[3] >=", "data[3] ==")
     self.assertOnly("MADS divergence", "tesla.h no longer has")
+
+  def test_tilt_lockstep_line_dropped(self):
+    # each side of the scroll-wheel tilt MADS button: a resolution that takes upstream's side drops it without a conflict
+    for rel, old, new in ((inv.TESLA_SAFETY, "safety.tesla_mads_screen_pressed || safety.tesla_mads_tilt_pressed",
+                           "safety.tesla_mads_screen_pressed"),
+                          (inv.CARSTATE_EXT, "if int(index) != 1:", "if False:")):
+      with self.subTest(rel=rel):
+        _replace(self.root, rel, old, new)
+        self.assertOnly("MADS divergence", f"{rel} no longer has")
+        _replace(self.root, rel, new, old)
 
   def test_upstream_eq_test_taken(self):
     _replace(self.root, inv.TESLA_TESTS, "def test_mads_screen_button_finger_count_ge_match(",
