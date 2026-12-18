@@ -20,7 +20,9 @@ fire on this drive) is reported distinctly from "misbehaved" so absence isn't re
 carState.genericToggle (UI_warning.scrollWheelPressed) is context only, never a button: it rises on ANY scroll-wheel
 activity, rolls included. The removed gas+scroll "gap-adjust" combo read it as a press and stepped the driving
 personality whenever the driver rolled the set speed with the gas held, so a gapAdjustCruise with no tilt on
-Personality behind it is flagged as that shape coming back.
+Personality behind it is flagged as that shape coming back. card logs carParamsSP only every 50 s, so a press before
+it (a segment or a partial route) is held until the mapping arrives; one with no click at all behind it is the shape
+under every mapping, and one behind a click with no carParamsSP logged at all is left unjudged.
 
 Offline only (reads pulled rlogs on the Mac). Reuses logio.resolve_segments + LogReader, matching
 the conventions of the sibling analyzers (bootstrap block, --routes CLI, per-route text + verdict).
@@ -100,6 +102,7 @@ class RouteEval:
     self.click_on = [False, False]      # tilt-left / tilt-right ON in the last mux-1 frame
     self.click_rise = [None, None]      # ...and when each last rose
     self.gap_unexplained = 0            # gapAdjustCruise presses with no tilt on Personality rising just before
+    self.gap_pending: list[tuple[bool, bool]] = []   # presses behind a click before carParamsSP: which clicks rose
     # engagement
     self.engages = 0
     self.disengages = 0
@@ -160,6 +163,8 @@ class RouteEval:
     elif w == "carParamsSP":
       self.flags = int(m.carParamsSP.flags)
       self.lkas_source.configure(self.flags)
+      self.gap_unexplained += sum(not self._personality_behind(rose) for rose in self.gap_pending)
+      self.gap_pending.clear()
 
     elif w == "carState":
       cs = m.carState
@@ -171,8 +176,8 @@ class RouteEval:
           self.btn[str(be.type)] += 1
           if str(be.type) == "lkas":
             self.lkas_src[self.lkas_source.source(mono)] += 1
-          elif str(be.type) == "gapAdjustCruise" and not self._personality_tilt_rose(mono):
-            self.gap_unexplained += 1
+          elif str(be.type) == "gapAdjustCruise":
+            self._judge_gap_press(mono)
 
     elif w == "selfdriveState":
       ss = m.selfdriveState
@@ -222,10 +227,22 @@ class RouteEval:
     return (_tilt_function(flags, TeslaFlagsSP.TILT_LEFT_PERSONALITY, TeslaFlagsSP.TILT_LEFT_MADS),
             _tilt_function(flags, TeslaFlagsSP.TILT_RIGHT_PERSONALITY, TeslaFlagsSP.TILT_RIGHT_MADS))
 
-  def _personality_tilt_rose(self, mono: float) -> bool:
+  def _personality_behind(self, rose: tuple[bool, bool]) -> bool:
     """A click on Personality rose just before: the only gapAdjustCruise source on a Tesla"""
-    return any(function == "Personality" and rise is not None and 0.0 <= mono - rise <= SOURCE_WINDOW_S
-               for function, rise in zip(self._tilt_mapping(), self.click_rise, strict=True))
+    return any(function == "Personality" and r for function, r in zip(self._tilt_mapping(), rose, strict=True))
+
+  def _judge_gap_press(self, mono: float) -> None:
+    rose = (self._click_rose(mono, 0), self._click_rose(mono, 1))
+    if not any(rose):
+      self.gap_unexplained += 1           # no click behind it: the drift shape under every mapping
+    elif self.flags is None:
+      self.gap_pending.append(rose)       # judged when the car start's carParamsSP arrives (card logs it every 50 s)
+    elif not self._personality_behind(rose):
+      self.gap_unexplained += 1
+
+  def _click_rose(self, mono: float, i: int) -> bool:
+    rise = self.click_rise[i]
+    return rise is not None and 0.0 <= mono - rise <= SOURCE_WINDOW_S
 
   def _coop_cap_pass(self, segs):
     """Second, lightweight join: blendedAngleDeg rate + angleOverride excursion during coop+latActive.
@@ -336,12 +353,16 @@ class RouteEval:
     left, right = self._tilt_mapping()
     lkas_tilt = self.lkas_src.get(SOURCE_TILT, 0)
     src = " ".join(f"{k}={v}" for k, v in sorted(self.lkas_src.items())) or "none"
+    unjudged = len(self.gap_pending)      # still held: no carParamsSP was ever logged
     L.append(f"  [tilt]         mapping: left={left} right={right}{'' if self.flags is not None else ' (no carParamsSP)'}; "
-             + f"gapAdjustCruise buttonEvents={gap} (no Personality tilt behind it: {self.gap_unexplained}); lkas by source: {src}")
+             + f"gapAdjustCruise buttonEvents={gap} (no Personality tilt behind it: {self.gap_unexplained}"
+             + (f", unjudged: {unjudged}" if unjudged else "") + f"); lkas by source: {src}")
     L.append(f"                 genericToggle (scrollWheelPressed: any wheel roll/tilt/press, context only) frames={self.generic_toggle_frames}")
     if self.gap_unexplained:
       v_tilt = (f"UNEXPECTED — {self.gap_unexplained} gapAdjustCruise press(es) with no tilt on Personality behind them "
                 + "(the personality-drift shape of the removed gas+scroll combo)")
+    elif self.flags is None:
+      v_tilt = f"mapping unknown (no carParamsSP logged): {unjudged} gapAdjustCruise press(es) behind a tilt, {lkas_tilt} lkas from a tilt"
     elif left == "off" and right == "off":
       v_tilt = "not configured (no tilt mapped, or no VCLEFT_switchStatus on the vehicle bus at car start)"
     elif gap == 0 and lkas_tilt == 0:
