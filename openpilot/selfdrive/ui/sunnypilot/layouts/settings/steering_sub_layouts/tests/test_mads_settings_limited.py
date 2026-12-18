@@ -7,8 +7,9 @@ See the LICENSE.md file in the root directory for more details.
 MadsSettingsLayout._mads_limited_settings() used to be a hand-duplicated twin of the device's
 get_mads_limited_brands(), and had no test at all. It now resolves the brand (UI-specific: bundle-first while
 offroad) and calls the shared helpers.is_mads_limited(). These tests pin both halves, GL-free (the staticmethod
-under test never builds a widget). The right scroll-wheel tilts come from the stored params here (sunnylink's mirror
-reads the same), never from CP_SP: the car start decides from its effective flags.
+under test never builds a widget). The right scroll-wheel tilts come from the stored params here, gated on the last car
+start's HAS_SWC_STATUS (helpers.tesla_tilt_mads_configured; sunnylink's mirror reads the same), never from CP_SP's tilt
+flags: those are the previous drive's mapping, and the car start decides from its own.
 """
 import unittest
 from types import SimpleNamespace
@@ -18,6 +19,9 @@ from opendbc.sunnypilot.car.tesla.values import MadsScreenButtonType, ScrollTilt
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.steering_sub_layouts import mads_settings
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.steering_sub_layouts.mads_settings import MadsSettingsLayout
 from openpilot.sunnypilot.mads.helpers import MadsSteeringModeOnBrake
+
+# a vehicle-bus car whose start saw VCLEFT_switchStatus (an 8-byte 0x3C2): the one where a tilt param on MADS maps a click
+VEHICLE_BUS_WITH_SWITCH_STATUS = TeslaFlagsSP.HAS_VEHICLE_BUS | TeslaFlagsSP.HAS_SWC_STATUS
 
 
 def _params(values: dict):
@@ -56,16 +60,34 @@ class TestMadsSettingsLimited(unittest.TestCase):
   def test_vehicle_bus_tesla_off_with_a_tilt_on_mads_is_full(self):
     for tilt in ({"tilt_left": ScrollTiltFunction.MADS}, {"tilt_right": ScrollTiltFunction.MADS}):
       with self.subTest(**tilt):
-        self._patch_ui_state(offroad=True, bundle_brand=None, cp_brand="tesla", cp_sp_flags=TeslaFlagsSP.HAS_VEHICLE_BUS,
+        self._patch_ui_state(offroad=True, bundle_brand=None, cp_brand="tesla", cp_sp_flags=VEHICLE_BUS_WITH_SWITCH_STATUS,
                              screen_button=MadsScreenButtonType.OFF, **tilt)
         self.assertFalse(MadsSettingsLayout._mads_limited_settings())
 
+  def test_vehicle_bus_tesla_off_with_a_tilt_on_mads_but_no_switch_status_is_limited(self):
+    # Without VCLEFT_switchStatus the car start maps no tilt click, so a tilt param on MADS is no MADS button: the car start
+    # forces the limited set, and the panel must say so rather than offer settings that start overwrites.
+    self._patch_ui_state(offroad=True, bundle_brand=None, cp_brand="tesla", cp_sp_flags=TeslaFlagsSP.HAS_VEHICLE_BUS,
+                         screen_button=MadsScreenButtonType.OFF, tilt_right=ScrollTiltFunction.MADS)
+    self.assertTrue(MadsSettingsLayout._mads_limited_settings())
+
   def test_tilt_comes_from_the_params_not_the_last_car_start(self):
-    # The params are what the next car start applies; the stored CP_SP flags are the previous drive's mapping.
+    # The params are what the next car start applies, gated on the last car start's HAS_SWC_STATUS (a fingerprint fact,
+    # the car's own); the stored CP_SP tilt flags are the previous drive's mapping and do not count.
     self._patch_ui_state(offroad=True, bundle_brand=None, cp_brand="tesla",
-                         cp_sp_flags=TeslaFlagsSP.HAS_VEHICLE_BUS | TeslaFlagsSP.TILT_RIGHT_MADS, screen_button=MadsScreenButtonType.OFF,
+                         cp_sp_flags=VEHICLE_BUS_WITH_SWITCH_STATUS | TeslaFlagsSP.TILT_RIGHT_MADS, screen_button=MadsScreenButtonType.OFF,
                          tilt_left=ScrollTiltFunction.OFF, tilt_right=ScrollTiltFunction.PERSONALITY)
     self.assertTrue(MadsSettingsLayout._mads_limited_settings())
+
+  def test_tilt_getter_without_car_params_is_no_mads_button(self):
+    # CP_SP is None until CarParamsSPPersistent exists: no evidence of the switch status, so a tilt on MADS counts as none.
+    self._patch_ui_state(offroad=True, bundle_brand="tesla", cp_brand=None, cp_sp_flags=None, screen_button=MadsScreenButtonType.OFF,
+                         tilt_right=ScrollTiltFunction.MADS)
+    with mock.patch.object(mads_settings, "is_mads_limited") as shared:
+      MadsSettingsLayout._mads_limited_settings()
+    brand, has_vehicle_bus, _, tilt_getter = shared.call_args.args
+    self.assertEqual((brand, has_vehicle_bus), ("tesla", False))
+    self.assertIs(tilt_getter(), False)
 
   def test_vehicle_bus_tesla_finger_count_is_full(self):
     self._patch_ui_state(offroad=True, bundle_brand=None, cp_brand="tesla", cp_sp_flags=TeslaFlagsSP.HAS_VEHICLE_BUS,
@@ -90,7 +112,7 @@ class TestMadsSettingsLimited(unittest.TestCase):
   def test_decision_is_delegated_to_the_shared_predicate(self):
     """Structural lock: the panel must CALL helpers.is_mads_limited (not re-inline it), with the resolved brand,
     the vehicle-bus bit, a lazy getter for the screen button and one for the tilt params."""
-    self._patch_ui_state(offroad=True, bundle_brand=None, cp_brand="tesla", cp_sp_flags=TeslaFlagsSP.HAS_VEHICLE_BUS,
+    self._patch_ui_state(offroad=True, bundle_brand=None, cp_brand="tesla", cp_sp_flags=VEHICLE_BUS_WITH_SWITCH_STATUS,
                          screen_button=MadsScreenButtonType.FOUR_FINGER, tilt_left=ScrollTiltFunction.OFF, tilt_right=ScrollTiltFunction.MADS)
     sentinel = object()
     with mock.patch.object(mads_settings, "is_mads_limited", return_value=sentinel) as shared:
@@ -107,11 +129,20 @@ class TestMadsSettingsLimited(unittest.TestCase):
                                   (ScrollTiltFunction.PERSONALITY, ScrollTiltFunction.MADS, True),
                                   (3, 7, False), (None, None, False)):  # out of range / unreadable = Off in opendbc
       with self.subTest(left=left, right=right):
-        self._patch_ui_state(offroad=True, bundle_brand=None, cp_brand="tesla", cp_sp_flags=TeslaFlagsSP.HAS_VEHICLE_BUS,
+        self._patch_ui_state(offroad=True, bundle_brand=None, cp_brand="tesla", cp_sp_flags=VEHICLE_BUS_WITH_SWITCH_STATUS,
                              tilt_left=left, tilt_right=right)
         with mock.patch.object(mads_settings, "is_mads_limited") as shared:
           MadsSettingsLayout._mads_limited_settings()
         self.assertIs(shared.call_args.args[3](), expected)
+
+  def test_tilt_getter_needs_the_switch_status(self):
+    for left, right in ((ScrollTiltFunction.MADS, ScrollTiltFunction.OFF), (ScrollTiltFunction.PERSONALITY, ScrollTiltFunction.MADS)):
+      with self.subTest(left=left, right=right):
+        self._patch_ui_state(offroad=True, bundle_brand=None, cp_brand="tesla", cp_sp_flags=TeslaFlagsSP.HAS_VEHICLE_BUS,
+                             tilt_left=left, tilt_right=right)
+        with mock.patch.object(mads_settings, "is_mads_limited") as shared:
+          MadsSettingsLayout._mads_limited_settings()
+        self.assertIs(shared.call_args.args[3](), False)
 
 
 if __name__ == "__main__":

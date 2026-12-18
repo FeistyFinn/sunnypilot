@@ -8,7 +8,7 @@ from collections.abc import Callable
 import raylib_nb as rl
 
 from openpilot.selfdrive.ui.ui_state import ui_state
-from openpilot.sunnypilot.mads.helpers import MadsSteeringModeOnBrake, is_mads_limited, tesla_has_vehicle_bus, tesla_tilt_mads_selected
+from openpilot.sunnypilot.mads.helpers import MadsSteeringModeOnBrake, is_mads_limited, tesla_has_vehicle_bus, tesla_tilt_mads_configured
 from openpilot.system.ui.lib.multilang import tr, tr_noop
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.network import NavButton
@@ -95,13 +95,15 @@ class MadsSettingsLayout(Widget):
     # Only the BRAND resolution above is UI-specific (bundle-first while offroad, so a platform picked in
     # the selector applies before the car is seen). The decision is the shared is_mads_limited() -- the
     # same function get_mads_limited_brands() calls on the device -- so do not re-inline it here.
-    # The right scroll-wheel tilts come from the stored params (applied at the next car start), the inputs sunnylink's
-    # mirror reads too. The car start uses its effective flags, which also need VCLEFT_switchStatus on the vehicle bus.
+    # The right scroll-wheel tilts come from the stored params (applied at the next car start), gated on the last car
+    # start's HAS_SWC_STATUS (VCLEFT_switchStatus on the vehicle bus, without which opendbc maps no tilt), the inputs
+    # sunnylink's mirror reads too; tesla_tilt_mads_configured equals the car start's answer over every input.
     params = ui_state.params
-    return is_mads_limited(brand, tesla_has_vehicle_bus(ui_state.CP_SP),
+    cp_sp = ui_state.CP_SP
+    return is_mads_limited(brand, tesla_has_vehicle_bus(cp_sp),
                            lambda: params.get("TeslaMadsScreenButton", return_default=True),
-                           lambda: tesla_tilt_mads_selected(params.get("TeslaRightScrollTiltLeft", return_default=True),
-                                                            params.get("TeslaRightScrollTiltRight", return_default=True)))
+                           lambda: tesla_tilt_mads_configured(cp_sp, params.get("TeslaRightScrollTiltLeft", return_default=True),
+                                                              params.get("TeslaRightScrollTiltRight", return_default=True)))
 
   def _update_steering_mode_description(self, button_index: int):
     base_desc = tr("Choose how Automatic Lane Centering (ALC) behaves after the brake pedal is manually pressed in sunnypilot.")
