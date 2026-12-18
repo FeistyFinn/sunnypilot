@@ -14,12 +14,16 @@ guards a failure that an upstream sync has produced SILENTLY before -- CI green,
                       through others, also has a TestCase base (unittest.TestCase, *TestCase, OpenpilotTestCase).
   no pytest           upstream removed pytest from this repo: an `import pytest` under openpilot/ fails its module.
   params_keys.h       no key registered twice (a sync once auto-merged a second TeslaMadsScreenButton: it compiled, and
-                      the map kept an unspecified one); exactly one TeslaMadsScreenButton; and, once the tree carries
+                      the map kept an unspecified one); exactly one TeslaMadsScreenButton, TeslaRightScrollTiltLeft and
+                      TeslaRightScrollTiltRight (the MADS button params); and, once the tree carries
                       jetlink (its adapter, or the submodule in .gitmodules), exactly one JetlinkLink, never BACKUP (a
                       restore must not re-arm the link), with the jetlink entry declared, and kept last, in .gitmodules.
   MADS divergence     the `>=` touch-point match (a VTB DIVERGENCE from upstream's `==`, confirmed on the car) in the
                       opendbc safety mode, its carstate twin and the panda test, the tests that lock it present and
-                      upstream's `==` test absent. Taking upstream's side of that conflict reverts the storm fix.
+                      upstream's `==` test absent. Taking upstream's side of that conflict reverts the storm fix. Also
+                      the right scroll-wheel tilt as a second MADS button, which must change together on both sides:
+                      the panda's mux 1 filter and its screen-OR-tilt button level, and carstate_ext's mux 1 filter and
+                      its OR of the clicks mapped to MADS.
   relocation          nothing tracked at a pre-`openpilot/` root path, the root tools/ directory holds upstream's
                       entries only, and openpilot/ is a real tree: files left behind by the directory move drop out of
                       lint and tests instead of failing them.
@@ -50,7 +54,7 @@ RUNNER = "tools/test_runner.py"   # its IGNORED tuple lists what the runner skip
 # --- params_keys.h -----------------------------------------------------------------------------------------------------
 PARAMS_KEYS = "openpilot/common/params_keys.h"
 PARAM_RE = re.compile(r'^\s*\{"([^"]+)",\s*\{([^}]*)\}', re.MULTILINE)
-EXACTLY_ONE = ("TeslaMadsScreenButton",)
+EXACTLY_ONE = ("TeslaMadsScreenButton", "TeslaRightScrollTiltLeft", "TeslaRightScrollTiltRight")
 JETLINK_PATH = "jetlink_repo"
 JETLINK_PARAM = "JetlinkLink"
 # the adapter: a tree that has it carries jetlink, whatever a conflict resolution left in .gitmodules
@@ -65,9 +69,18 @@ DIVERGENCE_FILES = (
   "openpilot/selfdrive/ui/sunnypilot/mici/layouts/tesla.py",
 )
 TESLA_TESTS = "opendbc_repo/opendbc/safety/tests/test_tesla.py"
+TESLA_SAFETY = "opendbc_repo/opendbc/safety/modes/tesla.h"
+CARSTATE_EXT = "opendbc_repo/opendbc/sunnypilot/car/tesla/carstate_ext.py"
 DIVERGENCE_PINS = (
-  ("opendbc_repo/opendbc/safety/modes/tesla.h", "msg->data[3] >= safety_setup.tesla_mads_screen_button_fingers"),
-  ("opendbc_repo/opendbc/sunnypilot/car/tesla/carstate_ext.py", "touch_points >= self.mads_screen_button_fingers"),
+  (TESLA_SAFETY, "msg->data[3] >= safety_setup.tesla_mads_screen_button_fingers"),
+  (CARSTATE_EXT, "touch_points >= self.mads_screen_button_fingers"),
+  # the right scroll-wheel tilt, a second MADS button: each side reads mux 1 frames only (mux 0 reuses the bits for the
+  # seat switches) and ORs the clicks mapped to MADS; the panda's button is the screen level OR the tilt level
+  (TESLA_SAFETY, "safety.mads_button_press = (safety.tesla_mads_screen_pressed || safety.tesla_mads_tilt_pressed)"),
+  (TESLA_SAFETY, "if ((msg->data[0] & 0x03U) == 1U) {"),
+  (TESLA_SAFETY, "safety.tesla_mads_tilt_pressed = (safety_setup.tesla_mads_tilt_left && (tilt_left == 2U)) ||"),
+  (CARSTATE_EXT, "if int(index) != 1:"),
+  (CARSTATE_EXT, "tilt_level = ((self.tilt_left_function == ScrollTiltFunction.MADS and left_pressed) or"),
   (TESLA_TESTS, "def test_mads_screen_button_finger_count_ge_match("),
   (TESLA_TESTS, "def test_mads_screen_button_overshoot_pressed("),
 )

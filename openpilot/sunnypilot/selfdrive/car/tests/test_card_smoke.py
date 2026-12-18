@@ -5,7 +5,9 @@ Adapted from zoompilot (github.com/zoompilot/zoompilot, openpilot/selfdrive/car/
 Licensed under the MIT License; the full permission notice is in NOTICE.md in the root directory.
 
 card's 100 Hz path end to end on the car this fork drives, with its flags set: a Tesla Model 3 whose car start saw the
-vehicle bus (0x3DF on bus 1, so HAS_VEHICLE_BUS), with cooperative steering on and the five-finger MADS screen button.
+vehicle bus (0x3DF on bus 1, so HAS_VEHICLE_BUS) and its steering wheel switches (0x3C2, so HAS_SWC_STATUS), with
+cooperative steering on, the five-finger MADS screen button, and the right scroll-wheel tilts on their defaults (left
+Personality, right MADS), so carstate_ext's tilt parser runs on every frame.
 state_update, state_publish and controls_update run into CI.apply, fed carControl and carControlSP over msgq, with
 openpilot longitudinal both on and off. A merge that leaves card, the sunnypilot car interfaces or the Tesla carcontroller
 calling something that no longer exists, or a type error only a real frame reaches, fails here instead of on every frame
@@ -17,7 +19,7 @@ from unittest import mock
 from opendbc.car.car_helpers import interfaces
 from opendbc.car.tesla.values import CANBUS
 from opendbc.sunnypilot.car.interfaces import setup_interfaces as setup_opendbc_interfaces_sp
-from opendbc.sunnypilot.car.tesla.values import MadsScreenButtonType, TeslaFlagsSP
+from opendbc.sunnypilot.car.tesla.values import MadsScreenButtonType, ScrollTiltFunction, TeslaFlagsSP
 from openpilot.cereal import messaging
 from openpilot.common.params import Params
 from openpilot.common.parameterized import parameterized
@@ -27,12 +29,14 @@ from openpilot.sunnypilot.selfdrive.car import interfaces as sunnypilot_interfac
 PLATFORM = "TESLA_MODEL_3"
 FRAMES = 100
 ENGAGE_FRAME = 20
-VTB_FLAGS = TeslaFlagsSP.HAS_VEHICLE_BUS | TeslaFlagsSP.COOP_STEERING | TeslaFlagsSP.MADS_SCREEN_BUTTON_5_FINGER
+VTB_FLAGS = (TeslaFlagsSP.HAS_VEHICLE_BUS | TeslaFlagsSP.COOP_STEERING | TeslaFlagsSP.MADS_SCREEN_BUTTON_5_FINGER |
+             TeslaFlagsSP.HAS_SWC_STATUS | TeslaFlagsSP.TILT_LEFT_PERSONALITY | TeslaFlagsSP.TILT_RIGHT_MADS)
 
 
 def _fingerprints() -> dict[int, dict[int, int]]:
   fingerprints: dict[int, dict[int, int]] = {bus: {} for bus in range(7)}
   fingerprints[CANBUS.vehicle][0x3DF] = 8          # UI_status2 on the vehicle bus: HAS_VEHICLE_BUS (the MADS screen button)
+  fingerprints[CANBUS.vehicle][0x3C2] = 8          # VCLEFT_switchStatus: HAS_SWC_STATUS (the right scroll-wheel tilt)
   fingerprints[CANBUS.party][0x054] = 8            # DI_autonomyHealth: the 3-bit steering-control firmware (not dashcam-only)
   fingerprints[CANBUS.autopilot_party][0x293] = 8  # DAS_settings present
   return fingerprints
@@ -47,6 +51,8 @@ class TestTeslaCardSmoke(OpenpilotTestCase):
     params.put_bool("OpenpilotEnabledToggle", True, block=True)
     params.put_bool("TeslaCoopSteering", True, block=True)
     params.put("TeslaMadsScreenButton", MadsScreenButtonType.FIVE_FINGER, block=True)
+    params.put("TeslaRightScrollTiltLeft", ScrollTiltFunction.PERSONALITY, block=True)
+    params.put("TeslaRightScrollTiltRight", ScrollTiltFunction.MADS, block=True)
 
     # what car_helpers.get_car does after fingerprinting, with this fork's params read as card reads them
     CarInterface = interfaces[PLATFORM]
