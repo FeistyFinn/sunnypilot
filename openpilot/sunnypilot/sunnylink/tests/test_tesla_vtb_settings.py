@@ -97,8 +97,10 @@ class TestTeslaVtbSettings(OpenpilotTestCase):
     assert "4- and 5-finger" in desc
     assert "Disengage" in desc and "Unified Engagement Mode" in desc
     assert "does not restore" in desc
-    # Off forces those only when no scroll-wheel tilt is a MADS button either (helpers.is_mads_limited)
+    # Off forces those only when no scroll-wheel tilt is a MADS button either (helpers.is_mads_limited), and the tilt
+    # right is one by default (params_keys.h), so a fresh install's Off forces nothing
     assert "tilt is set to MADS" in desc and "stays toggleable" in desc
+    assert "tilting right is MADS by default" in desc
 
   def test_screen_button_and_tilts_need_vehicle_bus_or_manual_fingerprint(self, schema):
     """Shown when the car start detected the vehicle bus OR a manual fingerprint is selected (the fallback when a Tesla
@@ -132,14 +134,26 @@ class TestTeslaVtbSettings(OpenpilotTestCase):
 
   def test_tilt_descriptions_explain_each_function(self, schema):
     """Personality only acts under openpilot longitudinal (selfdrived steps it on a gapAdjustCruise release only then),
-    MADS is a second MADS button next to the screen gesture, and the tilt is read from the vehicle bus."""
+    MADS is a second MADS button next to the screen gesture (and maps to nothing with MADS off: opendbc
+    _initialize_tesla_scroll_tilt), and the tilt is read from the vehicle bus."""
     items = _tesla_items(schema)
     for key, side in zip(TILT_KEYS, ("left", "right"), strict=True):
       desc = items[key]["description"]
       assert f"to the {side}" in desc, key
       assert "driving personality" in desc and "openpilot longitudinal" in desc, key
-      assert "toggles MADS" in desc and "screen gesture" in desc, key
+      assert "toggles MADS" in desc and "screen gesture" in desc and "while MADS is on" in desc, key
       assert "vehicle bus" in desc, key
+
+  def test_tilt_descriptions_warn_of_the_limited_set(self, schema):
+    """The tilts are a way into the MADS-limited set too: with the screen button Off, moving the last tilt off MADS
+    leaves no MADS button (helpers.is_mads_limited), and the next car start persists Disengage-on-brake + UEM on, which
+    setting MADS again does not undo. The tilt pickers are sunnylink only, so this text is the only warning there is."""
+    items = _tesla_items(schema)
+    for key in TILT_KEYS:
+      desc = items[key]["description"]
+      assert "Screen Button is Off" in desc and "no MADS button" in desc, key
+      assert "Disengage" in desc and "Unified Engagement Mode" in desc, key
+      assert "does not restore" in desc, key
 
   def test_inertia_j_range_is_used_verbatim(self, schema):
     """Every offered J must reach the shadow feed-forward unchanged: coop_steering clips J to

@@ -2449,7 +2449,7 @@
           "widget": "multiple_button",
           "needs_onroad_cycle": true,
           "title": "MADS Screen Button",
-          "description": "Use a multi-finger press on the car's touchscreen as the MADS button. The count is a minimum -- 3 Finger also triggers on 4- and 5-finger presses, so a higher setting avoids accidental toggles from map zooms or climate swipes. Off disables only the gesture. Takes effect at the start of the next drive. Note -- if no right scroll wheel tilt is set to MADS either, Off leaves no other way to toggle MADS, so the next drive also forces Steering Mode on Brake to Disengage and Unified Engagement Mode on, and picking a finger count again does not restore your previous MADS settings. With a tilt set to MADS, MADS stays toggleable and nothing is forced. With a manual fingerprint this is always configurable; it takes effect only when the car's vehicle bus is detected at car start.",
+          "description": "Use a multi-finger press on the car's touchscreen as the MADS button. The count is a minimum -- 3 Finger also triggers on 4- and 5-finger presses, so a higher setting avoids accidental toggles from map zooms or climate swipes. Off disables only the gesture. Takes effect at the start of the next drive. Note -- if no right scroll wheel tilt is set to MADS either, Off leaves no other way to toggle MADS, so the next drive also forces Steering Mode on Brake to Disengage and Unified Engagement Mode on, and picking a finger count again does not restore your previous MADS settings. With a tilt set to MADS, MADS stays toggleable and nothing is forced, and tilting right is MADS by default. With a manual fingerprint this is always configurable; it takes effect only when the car's vehicle bus is detected at car start.",
           "options": [
             {
               "value": 0,
@@ -2496,7 +2496,7 @@
           "widget": "multiple_button",
           "needs_onroad_cycle": true,
           "title": "Right Scroll Wheel Tilt Left",
-          "description": "What tilting the right steering-wheel scroll button to the left does. Driving Personality cycles the driving personality, like a distance button, and needs openpilot longitudinal control. MADS toggles MADS, like the multi-finger screen gesture. Off does nothing. The car's own tilt action still happens either way. The tilt is read from the car's vehicle bus, so it needs the harness that exposes it, like the MADS screen button. Takes effect at the start of the next drive.",
+          "description": "What tilting the right steering-wheel scroll button to the left does. Driving Personality cycles the driving personality, like a distance button, and needs openpilot longitudinal control. MADS toggles MADS, like the multi-finger screen gesture, and only does so while MADS is on. Off does nothing in openpilot. The car's own tilt action still happens either way. The tilt is read from the car's vehicle bus, so it needs the harness that exposes it, like the MADS screen button. Takes effect at the start of the next drive. Note -- if the MADS Screen Button is Off and no other tilt is set to MADS, moving this tilt off MADS leaves no MADS button, so the next drive forces Steering Mode on Brake to Disengage and Unified Engagement Mode on, and setting MADS again does not restore your previous MADS settings.",
           "options": [
             {
               "value": 0,
@@ -2539,7 +2539,7 @@
           "widget": "multiple_button",
           "needs_onroad_cycle": true,
           "title": "Right Scroll Wheel Tilt Right",
-          "description": "What tilting the right steering-wheel scroll button to the right does. Driving Personality cycles the driving personality, like a distance button, and needs openpilot longitudinal control. MADS toggles MADS, like the multi-finger screen gesture. Off does nothing. The car's own tilt action still happens either way. The tilt is read from the car's vehicle bus, so it needs the harness that exposes it, like the MADS screen button. Takes effect at the start of the next drive.",
+          "description": "What tilting the right steering-wheel scroll button to the right does. Driving Personality cycles the driving personality, like a distance button, and needs openpilot longitudinal control. MADS toggles MADS, like the multi-finger screen gesture, and only does so while MADS is on. Off does nothing in openpilot. The car's own tilt action still happens either way. The tilt is read from the car's vehicle bus, so it needs the harness that exposes it, like the MADS screen button. Takes effect at the start of the next drive. Note -- if the MADS Screen Button is Off and no other tilt is set to MADS, moving this tilt off MADS leaves no MADS button, so the next drive forces Steering Mode on Brake to Disengage and Unified Engagement Mode on, and setting MADS again does not restore your previous MADS settings.",
           "options": [
             {
               "value": 0,

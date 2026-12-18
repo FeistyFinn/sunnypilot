@@ -39,8 +39,9 @@ SCREEN_BUTTON_DESC = ("A multi-finger press on the car's touchscreen toggles MAD
                       "5-finger touches like map zoom or climate swipes, so a higher count avoids accidental toggles. " +
                       "Off removes only the gesture. If no right scroll wheel tilt is set to MADS (in sunnylink) either, Off leaves no " +
                       "way to toggle MADS, so it forces disengage-on-brake and unified engagement on, and picking a count again does " +
-                      "not restore your previous MADS settings. With a tilt set to MADS, MADS stays toggleable. With a manual " +
-                      "fingerprint it is always configurable; it takes effect only when the car's vehicle bus is detected at car start. " +
+                      "not restore your previous MADS settings. With a tilt set to MADS, MADS stays toggleable, and tilting right is " +
+                      "MADS by default. With a manual fingerprint it is always configurable; it takes effect only when the car's " +
+                      "vehicle bus is detected at car start. " +
                       OFFROAD_NOTE)
 VTB_HUD_DESC = ("Shows a small VTB readout on the driving screen on drives with cooperative steering enabled (hidden " +
                 "while navigation is shown): " +
