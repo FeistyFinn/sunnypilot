@@ -70,6 +70,30 @@ class TestTiltVerdict(unittest.TestCase):
             _switch(2.0, SEAT_BACK), _cs(2.003, "gapAdjustCruise")]
     assert tilt_verdict(msgs).startswith("UNEXPECTED — 2 gapAdjustCruise press(es)")
 
+  def test_a_press_before_the_car_start_flags_is_judged_when_they_arrive(self):
+    # card logs carParamsSP only every 50 s, so a segment or a partial route can tilt before the mapping is known
+    msgs = [_switch(0.1, SWITCH_OFF), _switch(10.0, TILT_LEFT_ON), _cs(10.003, "gapAdjustCruise"), _flags(30.0, FLAGS)]
+    self.assertEqual(tilt_verdict(msgs), "OK — 1 personality press(es), 0 MADS toggle(s) from a tilt")
+    # held, not excused: behind the MADS click alone it is still the drift shape once the mapping says so (once, not
+    # again at every later carParamsSP)
+    msgs = [_switch(0.1, SWITCH_OFF), _switch(10.0, TILT_RIGHT_ON), _cs(10.003, "gapAdjustCruise"), _flags(30.0, FLAGS),
+            _flags(80.0, FLAGS)]
+    assert tilt_verdict(msgs).startswith("UNEXPECTED — 1 gapAdjustCruise press(es)")
+
+  def test_a_press_with_no_tilt_at_all_needs_no_mapping(self):
+    # gapAdjustCruise comes only from a tilt on Personality, so a press with no click behind it is the drift shape
+    # under every mapping, before the carParamsSP or with none logged at all
+    for tail in ([_flags(30.0, FLAGS)], []):
+      with self.subTest(flags_logged=bool(tail)):
+        msgs = [_switch(0.1, SWITCH_OFF), _switch(5.0, TILT_LEFT_ON), _switch(5.1, SWITCH_OFF),
+                _cs(10.0, scroll=True), _cs(10.01, "gapAdjustCruise", scroll=True), *tail]
+        assert tilt_verdict(msgs).startswith("UNEXPECTED — 1 gapAdjustCruise press(es)")
+
+  def test_no_car_start_flags_leaves_a_tilt_press_unjudged(self):
+    msgs = [_switch(0.1, SWITCH_OFF), _switch(10.0, TILT_RIGHT_ON), _cs(10.003, "gapAdjustCruise")]
+    self.assertEqual(tilt_verdict(msgs), "mapping unknown (no carParamsSP logged): 1 gapAdjustCruise press(es) behind a tilt, "
+                                         + "0 lkas from a tilt")
+
   def test_scroll_activity_alone_is_context_not_a_verdict(self):
     self.assertEqual(tilt_verdict([_flags(0.0, int(TeslaFlagsSP.HAS_VEHICLE_BUS)), _cs(1.0, scroll=True)]),
                      "not configured (no tilt mapped, or no VCLEFT_switchStatus on the vehicle bus at car start)")
