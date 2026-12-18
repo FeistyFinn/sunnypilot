@@ -21,6 +21,10 @@ subtle one on the highway, with no gain tables to maintain.
   configurable number of fingers (Off / 3 / 4 / 5), with a fix for the finger-count desync that caused
   "TAKE CONTROL IMMEDIATELY" storms. The count is a floor, so a lower setting also engages on
   higher-finger gestures.
+- **Steering-wheel tilt buttons** — tilting the right scroll wheel left or right works as a button: each direction
+  can cycle the driving personality (like a distance button) or toggle MADS (like the screen gesture). This also fixes
+  a driving personality that changed by itself: older builds read a roll of the scroll wheel with the accelerator
+  pressed as a personality button.
 - **Cooperative longitudinal** — a tap on the accelerator doesn't kill ACC; longitudinal blends the
   same way steering does (brake still disengages).
 - **Shadow-mode inertia compensation** — a steering-inertia feed-forward term is computed and logged
@@ -44,8 +48,14 @@ subtle one on the highway, with no gain tables to maintain.
    is a minimum, so 3 also fires on map-zoom and climate gestures). On the comma 4 it's Settings → tesla →
    mads screen button (shown as 3+ / 4+ / 5+ fingers; Off sits behind a slide-to-confirm). This setting
    only appears on cars wired with the deprecated Tesla harness.
-3. The settings are read at car-init, so they take effect on the **next ignition / drive cycle**.
-4. On the comma 4, optionally turn on **vtb hud** (Settings → tesla, or sunnylink): on drives with cooperative
+3. Optionally set **Right Scroll Wheel Tilt Left** and **Right Scroll Wheel Tilt Right** on the **sunnylink** settings
+   page, Vehicle → Tesla Settings: Off / Driving Personality / MADS (default: left = Driving Personality, right =
+   MADS). Driving Personality needs openpilot longitudinal control. Like the screen button, the tilts need the
+   deprecated Tesla harness, and the car's own tilt action still happens. With a tilt set to MADS the panda also
+   watches the steering-wheel switch signal: if it stops for more than a second, openpilot disengages completely,
+   steering and speed control both.
+4. The settings are read at car-init, so they take effect on the **next ignition / drive cycle**.
+5. On the comma 4, optionally turn on **vtb hud** (Settings → tesla, or sunnylink): on drives with cooperative
    steering enabled, a small onroad readout shows the inertia-comp mode, J, fit progress and the MADS finger minimum.
    (The comma 3X shows the same readout in its Developer UI.)
 
