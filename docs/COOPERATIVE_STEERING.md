@@ -222,8 +222,8 @@ integrator freezes during the press and resumes on lift-off. Longitudinal accel 
 0.0 m/s²) and reverse-prevention are still enforced. Steering blends, gas blends; **brake still
 disengages.**
 
-**What changed vs upstream, and why it's safe.** The VTB delta's `opendbc/safety/` surface has three
-independent parts, each defensible on its own:
+**What changed vs upstream, and why it's safe.** The main parts of the VTB delta's `opendbc/safety/`
+surface, each defensible on its own:
 
 1. **Torsion-bar disengage (added).** The `|torsion_bar_torque| > 5.0 Nm` trigger above is a *new*
    OR-chained disengage path (const `TESLA_STEERING_DISENGAGE_TORQUE = 500` cNm), with a MISRA C:2012 fix
@@ -240,6 +240,17 @@ independent parts, each defensible on its own:
    stock-steering detection broadened from `== LANE_KEEP_ASSIST` to `!= NONE`) so Autopilot-enabled /
    autopark states don't spuriously disengage. It loosens no bound. *(Contributed by Amy Jeanes; lands as
    its own PR.)*
+4. **Right scroll-wheel tilt as a MADS button.** With a tilt mapped to MADS (§7), the panda reads
+   `VCLEFT_switchStatus` (0x3C2, mux 1 only) on the vehicle bus and adds it to the RX checks (20 Hz). It is
+   armed only when the car start saw the vehicle bus and a MADS tilt bit is set in the safety param; a
+   0x3C2 lag over 1 s exits controls, longitudinal included. Without a tilt on MADS nothing changes.
+
+Smaller pieces, described elsewhere: the MADS screen-button match is a floor (`>=`, §7) where upstream
+matches exactly; `longitudinal_allowed_on_gas` (the Gas override paragraph above); and `ignition.h`, where
+CAN ignition follows the gear (`DI_gear` on 0x118: R/N/D on, Park with the seatbelt unbuckled or a door open
+off), and the vehicle power state on 0x221, which upstream reads as ignition, only sets `wake_on_can` (the
+panda firmware wakes the device while the car's low-voltage power is on).
+
 **The gas pedal is upstream's signal (a reverted swap).** An earlier VTB revision read gas pressed from a
 single `DI_accelPedalPressed` bit on `DI_speed` (0x257) and dropped the `DI_systemStatus` (0x118) RX
 check. On a Model 3 that bit stays set with the pedal at zero travel (for two minutes at a time), so
@@ -250,9 +261,9 @@ reverted: openpilot and the panda both read `DI_accelPedalPos > 0` from `DI_syst
 car state and the panda the same recorded frames and requires both to read pressed exactly while the
 pedal has travel.
 
-The Tesla safety suite (`test_tesla.py`) is the gate for all three and stays green (353 passed / 234
-subtests as of this writing; boundary cases in `test_steering_wheel_torque_disengage` and
-`test_autopark_summon_while_enabled` / `test_autopark_summon_behavior`).
+The Tesla safety suite (`test_tesla.py`, with the tilt's tests in `test_tesla_vtb.py`) is the gate for all of
+them and stays green; boundary cases in `test_steering_wheel_torque_disengage` and
+`test_autopark_summon_while_enabled` / `test_autopark_summon_behavior`.
 
 ## 7. Parameters
 
@@ -304,11 +315,13 @@ clean release (reset to zero on disengage).
 **`test_tesla.py`** pins the panda safety boundary: `test_steering_wheel_disengage` (the hands-on and
 EAC paths over every relevant combination, with latched no-auto-recovery), `test_steering_wheel_torque_disengage`
 (the ±5.00 / ±5.01 Nm boundary), `test_no_disengage_on_gas`, and `test_prevent_reverse` (accel bounds +
-reverse-prevention). Run both from inside the submodule:
+reverse-prevention). Run them from inside the submodule, in the directory form, which also runs the scroll-wheel
+tilt's panda tests (`test_tesla_vtb.py`), openpilot's car-state twin of the MADS button and the gas lockstep test:
 
 ```bash
-cd opendbc_repo && pytest opendbc/safety/tests/test_tesla.py \
-                          opendbc/sunnypilot/car/tesla/tests/test_coop_steering.py
+cd opendbc_repo && pytest opendbc/safety/tests/ \
+                          opendbc/sunnypilot/car/tesla/tests/ \
+                          opendbc/car/tesla/tests/
 ```
 
 **Not covered** (correct-by-review, not by test): an end-to-end replay through controlsd → carcontroller
