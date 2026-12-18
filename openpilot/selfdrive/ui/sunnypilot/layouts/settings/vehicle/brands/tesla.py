@@ -48,8 +48,8 @@ class TeslaSettings(BrandSettings):
       "Off disables only the gesture. " +
       "<b>Note: if no right scroll wheel tilt is set to MADS (in sunnylink) either, Off leaves no other way to toggle " +
       "MADS, so it forces Steering Mode on Brake to Disengage and Unified Engagement Mode on, and picking a finger " +
-      "count again does not restore your previous MADS settings. With a tilt set to MADS, MADS stays toggleable, and " +
-      "tilting right is MADS by default.</b>"
+      "count again does not restore your previous MADS settings. With a tilt set to MADS, on a car whose vehicle bus " +
+      "carries the steering-wheel switches, MADS stays toggleable, and tilting right is MADS by default.</b>"
     )
 
     enable_offroad_msg = tr("Enable \"Always Offroad\" in Device panel, or turn vehicle off to toggle.")

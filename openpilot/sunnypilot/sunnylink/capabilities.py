@@ -39,6 +39,7 @@ CAPABILITY_FIELDS = (
   "is_sp_release",
   "is_development",
   "tesla_has_vehicle_bus",
+  "tesla_has_swc_status",
   "manual_fingerprint",
   "has_stop_and_go",
   "stock_longitudinal",
@@ -65,6 +66,7 @@ CAPABILITY_LABELS: dict[str, str] = {
   "is_sp_release": "SP release branch",
   "is_development": "Development branch",
   "tesla_has_vehicle_bus": "Tesla vehicle bus",
+  "tesla_has_swc_status": "Tesla steering wheel switch status (scroll-wheel tilt)",
   "manual_fingerprint": "Manual vehicle fingerprint selected",
   "has_stop_and_go": "Stop and Go",
   "stock_longitudinal": "stock longitudinal",
@@ -89,6 +91,7 @@ CAR_CAPABILITY_FIELDS = (
   "steer_control_type",
   "has_bsm",
   "tesla_has_vehicle_bus",
+  "tesla_has_swc_status",
   "manual_fingerprint",
   "has_stop_and_go",
   "subaru_has_sng",
@@ -222,6 +225,9 @@ def generate_capabilities(params: Params | None = None) -> dict:
       caps["icbm_available"] = bool(CP_SP.intelligentCruiseButtonManagementAvailable)
       caps["has_icbm"] = bool(CP_SP.intelligentCruiseButtonManagementAvailable) and params.get_bool("IntelligentCruiseButtonManagement")
       caps["tesla_has_vehicle_bus"] = bool(CP_SP.flags & TeslaFlagsSP.HAS_VEHICLE_BUS)
+      # VCLEFT_switchStatus (8-byte 0x3C2) seen at car start: without it no right scroll-wheel tilt click is mapped, so a
+      # tilt param on MADS gives no MADS button (the MADS-limited macros, mirroring helpers.tesla_tilt_mads_configured)
+      caps["tesla_has_swc_status"] = bool(CP_SP.flags & TeslaFlagsSP.HAS_SWC_STATUS)
     except Exception:
       cloudlog.exception("capabilities: failed to deserialize CarParamsSPPersistent")
 

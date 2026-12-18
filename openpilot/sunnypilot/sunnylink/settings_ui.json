@@ -87,17 +87,29 @@
                                       {
                                         "type": "not",
                                         "condition": {
-                                          "type": "param",
-                                          "key": "TeslaRightScrollTiltLeft",
-                                          "equals": 2
-                                        }
-                                      },
-                                      {
-                                        "type": "not",
-                                        "condition": {
-                                          "type": "param",
-                                          "key": "TeslaRightScrollTiltRight",
-                                          "equals": 2
+                                          "type": "all",
+                                          "conditions": [
+                                            {
+                                              "type": "capability",
+                                              "field": "tesla_has_swc_status",
+                                              "equals": true
+                                            },
+                                            {
+                                              "type": "any",
+                                              "conditions": [
+                                                {
+                                                  "type": "param",
+                                                  "key": "TeslaRightScrollTiltLeft",
+                                                  "equals": 2
+                                                },
+                                                {
+                                                  "type": "param",
+                                                  "key": "TeslaRightScrollTiltRight",
+                                                  "equals": 2
+                                                }
+                                              ]
+                                            }
+                                          ]
                                         }
                                       }
                                     ]
@@ -160,17 +172,29 @@
                                       {
                                         "type": "not",
                                         "condition": {
-                                          "type": "param",
-                                          "key": "TeslaRightScrollTiltLeft",
-                                          "equals": 2
-                                        }
-                                      },
-                                      {
-                                        "type": "not",
-                                        "condition": {
-                                          "type": "param",
-                                          "key": "TeslaRightScrollTiltRight",
-                                          "equals": 2
+                                          "type": "all",
+                                          "conditions": [
+                                            {
+                                              "type": "capability",
+                                              "field": "tesla_has_swc_status",
+                                              "equals": true
+                                            },
+                                            {
+                                              "type": "any",
+                                              "conditions": [
+                                                {
+                                                  "type": "param",
+                                                  "key": "TeslaRightScrollTiltLeft",
+                                                  "equals": 2
+                                                },
+                                                {
+                                                  "type": "param",
+                                                  "key": "TeslaRightScrollTiltRight",
+                                                  "equals": 2
+                                                }
+                                              ]
+                                            }
+                                          ]
                                         }
                                       }
                                     ]
@@ -234,17 +258,29 @@
                                           {
                                             "type": "not",
                                             "condition": {
-                                              "type": "param",
-                                              "key": "TeslaRightScrollTiltLeft",
-                                              "equals": 2
-                                            }
-                                          },
-                                          {
-                                            "type": "not",
-                                            "condition": {
-                                              "type": "param",
-                                              "key": "TeslaRightScrollTiltRight",
-                                              "equals": 2
+                                              "type": "all",
+                                              "conditions": [
+                                                {
+                                                  "type": "capability",
+                                                  "field": "tesla_has_swc_status",
+                                                  "equals": true
+                                                },
+                                                {
+                                                  "type": "any",
+                                                  "conditions": [
+                                                    {
+                                                      "type": "param",
+                                                      "key": "TeslaRightScrollTiltLeft",
+                                                      "equals": 2
+                                                    },
+                                                    {
+                                                      "type": "param",
+                                                      "key": "TeslaRightScrollTiltRight",
+                                                      "equals": 2
+                                                    }
+                                                  ]
+                                                }
+                                              ]
                                             }
                                           }
                                         ]
@@ -302,17 +338,29 @@
                                           {
                                             "type": "not",
                                             "condition": {
-                                              "type": "param",
-                                              "key": "TeslaRightScrollTiltLeft",
-                                              "equals": 2
-                                            }
-                                          },
-                                          {
-                                            "type": "not",
-                                            "condition": {
-                                              "type": "param",
-                                              "key": "TeslaRightScrollTiltRight",
-                                              "equals": 2
+                                              "type": "all",
+                                              "conditions": [
+                                                {
+                                                  "type": "capability",
+                                                  "field": "tesla_has_swc_status",
+                                                  "equals": true
+                                                },
+                                                {
+                                                  "type": "any",
+                                                  "conditions": [
+                                                    {
+                                                      "type": "param",
+                                                      "key": "TeslaRightScrollTiltLeft",
+                                                      "equals": 2
+                                                    },
+                                                    {
+                                                      "type": "param",
+                                                      "key": "TeslaRightScrollTiltRight",
+                                                      "equals": 2
+                                                    }
+                                                  ]
+                                                }
+                                              ]
                                             }
                                           }
                                         ]
@@ -2449,7 +2497,7 @@
           "widget": "multiple_button",
           "needs_onroad_cycle": true,
           "title": "MADS Screen Button",
-          "description": "Use a multi-finger press on the car's touchscreen as the MADS button. The count is a minimum -- 3 Finger also triggers on 4- and 5-finger presses, so a higher setting avoids accidental toggles from map zooms or climate swipes. Off disables only the gesture. Takes effect at the start of the next drive. Note -- if no right scroll wheel tilt is set to MADS either, Off leaves no other way to toggle MADS, so the next drive also forces Steering Mode on Brake to Disengage and Unified Engagement Mode on, and picking a finger count again does not restore your previous MADS settings. With a tilt set to MADS, MADS stays toggleable and nothing is forced, and tilting right is MADS by default. With a manual fingerprint this is always configurable; it takes effect only when the car's vehicle bus is detected at car start.",
+          "description": "Use a multi-finger press on the car's touchscreen as the MADS button. The count is a minimum -- 3 Finger also triggers on 4- and 5-finger presses, so a higher setting avoids accidental toggles from map zooms or climate swipes. Off disables only the gesture. Takes effect at the start of the next drive. Note -- if no right scroll wheel tilt is set to MADS either, Off leaves no other way to toggle MADS, so the next drive also forces Steering Mode on Brake to Disengage and Unified Engagement Mode on, and picking a finger count again does not restore your previous MADS settings. With a tilt set to MADS, on a car whose vehicle bus carries the steering-wheel switches, MADS stays toggleable and nothing is forced, and tilting right is MADS by default. With a manual fingerprint this is always configurable; it takes effect only when the car's vehicle bus is detected at car start.",
           "options": [
             {
               "value": 0,

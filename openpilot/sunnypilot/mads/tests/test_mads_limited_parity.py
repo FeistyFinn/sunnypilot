@@ -12,8 +12,10 @@ the next car start (or hides ones it would accept). TestMadsBrandGates only chec
 the capability fields; this file evaluates the rules and compares the RESULTS over the full input cross-product.
 
 The right scroll-wheel tilt is the one input the two callers read differently: the car start from its effective CP_SP
-flags (a tilt maps to MADS only when the car also has VCLEFT_switchStatus), the settings pages from the stored params.
-The YAML mirrors the settings-page form, so the sweep feeds is_mads_limited the params form here, and
+flags (a tilt maps to MADS only when the car also has VCLEFT_switchStatus), the settings pages from the stored params
+gated on the last car start's HAS_SWC_STATUS (helpers.tesla_tilt_mads_configured). The YAML mirrors the settings-page
+form, so the sweep feeds is_mads_limited that form here, and TestSettingsFormMatchesTheCarStart runs opendbc's own tilt
+mapping to pin that the settings-page form equals the car start's answer over every input.
 TestGetMadsLimitedBrandsDelegates pins that the car start reads the tilt params only with MADS off (where opendbc maps no
 click to MADS, so the flags cannot tell) on a car that has VCLEFT_switchStatus.
 """
@@ -26,18 +28,21 @@ from unittest import mock
 import yaml
 
 from opendbc.car import structs
+from opendbc.sunnypilot.car.interfaces import _initialize_tesla_scroll_tilt
 from opendbc.sunnypilot.car.tesla.values import MadsScreenButtonType, ScrollTiltFunction, TeslaFlagsSP
-from openpilot.sunnypilot.mads.helpers import (get_mads_limited_brands, is_mads_limited, tesla_has_vehicle_bus, tesla_tilt_mads,
-                                               tesla_tilt_mads_at_car_start, tesla_tilt_mads_selected)
+from openpilot.sunnypilot.mads.helpers import (get_mads_limited_brands, is_mads_limited, tesla_has_swc_status, tesla_has_vehicle_bus,
+                                               tesla_tilt_mads, tesla_tilt_mads_at_car_start, tesla_tilt_mads_configured,
+                                               tesla_tilt_mads_selected)
 from openpilot.sunnypilot.sunnylink.tools.compile_settings_ui import DEFAULT_SRC, _resolve_refs
 
 # Every input the rules may read. A rule that reads anything else makes test_rules_read_only_swept_inputs fail,
 # which is the cue to add that input to the sweep below rather than to silently leave it unchecked.
-SWEPT_INPUTS = {("capability", "brand"), ("capability", "tesla_has_vehicle_bus"), ("param", "TeslaMadsScreenButton"),
-                ("param", "TeslaRightScrollTiltLeft"), ("param", "TeslaRightScrollTiltRight")}
+SWEPT_INPUTS = {("capability", "brand"), ("capability", "tesla_has_vehicle_bus"), ("capability", "tesla_has_swc_status"),
+                ("param", "TeslaMadsScreenButton"), ("param", "TeslaRightScrollTiltLeft"), ("param", "TeslaRightScrollTiltRight")}
 
 BRANDS = ("tesla", "rivian", "toyota", "hyundai", "honda", "")  # "" = no car seen yet / no bundle
 VEHICLE_BUS = (True, False, None)  # None = CarParamsSPPersistent not written yet (ui_state.CP_SP is None)
+SWC_STATUS = (True, False)  # HAS_SWC_STATUS: the car start saw an 8-byte VCLEFT_switchStatus (0x3C2) on the vehicle bus
 SCREEN_BUTTONS = (MadsScreenButtonType.OFF, MadsScreenButtonType.THREE_FINGER,
                   MadsScreenButtonType.FOUR_FINGER, MadsScreenButtonType.FIVE_FINGER)
 # Each tilt param: every ScrollTiltFunction ordinal, plus an out-of-range value (opendbc maps it to Off)
@@ -96,26 +101,29 @@ def evaluate(node, caps: dict, params: dict) -> bool:
   raise AssertionError(f"rule type {kind!r} is not modeled by this parity test -- extend evaluate()")
 
 
-def _cp_sp(vehicle_bus: bool | None, tilt_flags: int = 0):
+def _cp_sp(vehicle_bus: bool | None, tilt_flags: int = 0, swc: bool = False):
   if vehicle_bus is None:
     return None
   cp_sp = structs.CarParamsSP()
-  cp_sp.flags = (TeslaFlagsSP.HAS_VEHICLE_BUS if vehicle_bus else 0) | tilt_flags
+  cp_sp.flags = (TeslaFlagsSP.HAS_VEHICLE_BUS if vehicle_bus else 0) | (TeslaFlagsSP.HAS_SWC_STATUS if swc else 0) | tilt_flags
   return cp_sp
 
 
 def _cases():
-  for brand, vehicle_bus, screen_button, tilt_left, tilt_right in itertools.product(BRANDS, VEHICLE_BUS, SCREEN_BUTTONS, TILTS, TILTS):
-    # Capabilities exactly as capabilities.py derives them: tesla_has_vehicle_bus defaults to False until
-    # CarParamsSPPersistent exists; the screen button and the tilts are the INT params' ordinals.
-    caps = {"brand": brand, "tesla_has_vehicle_bus": vehicle_bus is True}
+  for brand, vehicle_bus, swc, screen_button, tilt_left, tilt_right in itertools.product(BRANDS, VEHICLE_BUS, SWC_STATUS, SCREEN_BUTTONS,
+                                                                                         TILTS, TILTS):
+    # Capabilities exactly as capabilities.py derives them: tesla_has_vehicle_bus and tesla_has_swc_status default to
+    # False until CarParamsSPPersistent exists, then each is its own CP_SP.flags bit; the screen button and the tilts are
+    # the INT params' ordinals.
+    caps = {"brand": brand, "tesla_has_vehicle_bus": vehicle_bus is True, "tesla_has_swc_status": vehicle_bus is not None and swc}
     params = {"TeslaMadsScreenButton": int(screen_button), "TeslaRightScrollTiltLeft": tilt_left, "TeslaRightScrollTiltRight": tilt_right}
-    yield (brand, vehicle_bus, screen_button, tilt_left, tilt_right), caps, params
+    yield (brand, vehicle_bus, swc, screen_button, tilt_left, tilt_right), caps, params
 
 
-def _python(brand: str, vehicle_bus: bool | None, screen_button: int, tilt_left: int, tilt_right: int) -> bool:
-  return is_mads_limited(brand, tesla_has_vehicle_bus(_cp_sp(vehicle_bus)), lambda: screen_button,
-                         lambda: tesla_tilt_mads_selected(tilt_left, tilt_right))
+def _python(brand: str, vehicle_bus: bool | None, swc: bool, screen_button: int, tilt_left: int, tilt_right: int) -> bool:
+  cp_sp = _cp_sp(vehicle_bus, swc=swc)
+  return is_mads_limited(brand, tesla_has_vehicle_bus(cp_sp), lambda: screen_button,
+                         lambda: tesla_tilt_mads_configured(cp_sp, tilt_left, tilt_right))
 
 
 class TestMadsLimitedYamlParity(unittest.TestCase):
@@ -132,7 +140,7 @@ class TestMadsLimitedYamlParity(unittest.TestCase):
       if evaluate(rule, caps, params) != expected:
         mismatches.append((*case, expected))
     msg = ("_macros.yaml mads_limited_platforms disagrees with helpers.is_mads_limited() at " +
-           "(brand, vehicle_bus, screen_button, tilt_left, tilt_right, python_says)")
+           "(brand, vehicle_bus, swc_status, screen_button, tilt_left, tilt_right, python_says)")
     self.assertEqual(mismatches, [], msg)
 
   def test_full_platforms_are_the_complement(self):
@@ -143,7 +151,7 @@ class TestMadsLimitedYamlParity(unittest.TestCase):
       if evaluate(rule, caps, params) != expected:
         mismatches.append((*case, expected))
     msg = ("_macros.yaml mads_full_platforms is not the complement of helpers.is_mads_limited() at " +
-           "(brand, vehicle_bus, screen_button, tilt_left, tilt_right, python_says)")
+           "(brand, vehicle_bus, swc_status, screen_button, tilt_left, tilt_right, python_says)")
     self.assertEqual(mismatches, [], msg)
 
   def test_sweep_covers_both_outcomes(self):
@@ -153,10 +161,16 @@ class TestMadsLimitedYamlParity(unittest.TestCase):
     self.assertEqual(outcomes, {True, False})
 
   def test_sweep_reaches_the_tilt(self):
-    # The tilt only matters for a vehicle-bus Tesla with the screen button Off; that slice must hold both outcomes,
-    # or a YAML that ignores the tilt params would still pass.
-    outcomes = {_python(*case) for case, _, _ in _cases() if case[:3] == ("tesla", True, MadsScreenButtonType.OFF)}
+    # The tilt only matters for a vehicle-bus Tesla with the screen button Off whose car start saw VCLEFT_switchStatus;
+    # that slice must hold both outcomes, or a YAML that ignores the tilt params would still pass.
+    outcomes = {_python(*case) for case, _, _ in _cases() if case[:4] == ("tesla", True, True, MadsScreenButtonType.OFF)}
     self.assertEqual(outcomes, {True, False})
+
+  def test_sweep_reaches_the_switch_status(self):
+    # Without VCLEFT_switchStatus no tilt is a MADS button, so the same slice without it is always limited: a YAML that
+    # ignores tesla_has_swc_status would disagree there.
+    outcomes = {_python(*case) for case, _, _ in _cases() if case[:4] == ("tesla", True, False, MadsScreenButtonType.OFF)}
+    self.assertEqual(outcomes, {True})
 
 
 class TestIsMadsLimited(unittest.TestCase):
@@ -202,6 +216,19 @@ class TestIsMadsLimited(unittest.TestCase):
       with self.subTest(left=left, right=right):
         self.assertEqual(tesla_tilt_mads_selected(left, right), ScrollTiltFunction.MADS in (left, right))
     self.assertFalse(tesla_tilt_mads_selected(None, None))  # an unreadable param is no MADS button
+
+  def test_tilt_mads_configured_needs_the_switch_status(self):
+    for swc, left, right in itertools.product(SWC_STATUS, TILTS + (None,), TILTS + (None,)):
+      with self.subTest(swc=swc, left=left, right=right):
+        self.assertEqual(tesla_tilt_mads_configured(_cp_sp(True, swc=swc), left, right), swc and ScrollTiltFunction.MADS in (left, right))
+    # no car seen yet: no evidence of the switch status, so no MADS tilt (the same as the vehicle bus)
+    self.assertFalse(tesla_tilt_mads_configured(None, ScrollTiltFunction.MADS, ScrollTiltFunction.MADS))
+
+  def test_swc_status_helper_tolerates_missing_car_params(self):
+    self.assertFalse(tesla_has_swc_status(None))
+    self.assertFalse(tesla_has_swc_status(_cp_sp(True)))
+    self.assertTrue(tesla_has_swc_status(_cp_sp(True, swc=True)))
+    self.assertTrue(tesla_has_swc_status(_cp_sp(False, swc=True)))  # its own bit, like capabilities.py reads it
 
   def test_tilt_mads_reads_only_the_mads_flags(self):
     self.assertFalse(tesla_tilt_mads(None))
@@ -275,6 +302,52 @@ class TestGetMadsLimitedBrandsDelegates(unittest.TestCase):
     self.assertTrue(tesla_tilt_mads_at_car_start(_cp_sp(True, TeslaFlagsSP.HAS_SWC_STATUS | TeslaFlagsSP.TILT_RIGHT_MADS), params))
     params.get.assert_not_called()
     params.get_bool.assert_not_called()
+
+
+class TestSettingsFormMatchesTheCarStart(unittest.TestCase):
+  """The settings pages (the comma 3X MADS panel, and sunnylink through the YAML the sweep above pins) answer from the
+  stored params plus the last car start's HAS_SWC_STATUS; the car start from the flags opendbc's
+  _initialize_tesla_scroll_tilt sets. Running opendbc's REAL mapping here pins the two to agree over every input, so a
+  future change to that mapping (a new gate on a tilt click, say) fails this instead of a silent settings mismatch."""
+
+  def test_settings_form_equals_the_car_start(self):
+    mismatches = []
+    for vehicle_bus, swc, mads, screen_button, tilt_left, tilt_right in itertools.product((True, False), SWC_STATUS, (True, False),
+                                                                                          SCREEN_BUTTONS, TILTS, TILTS):
+      CP = structs.CarParams()
+      CP.brand = "tesla"
+      CP_SP = _cp_sp(vehicle_bus, swc=swc)
+      values = {"Mads": mads, "TeslaMadsScreenButton": int(screen_button), "TeslaRightScrollTiltLeft": tilt_left,
+                "TeslaRightScrollTiltRight": tilt_right}
+      _initialize_tesla_scroll_tilt(CP, CP_SP, {k: str(v) for k, v in values.items()})  # opendbc takes the params as strings
+      params = mock.MagicMock()
+      params.get = mock.MagicMock(side_effect=lambda k, v=values, **kw: v[k])
+      params.get_bool = mock.MagicMock(side_effect=lambda k, v=values, **kw: bool(v[k]))
+      car_start = get_mads_limited_brands(CP, CP_SP, params)
+      settings = is_mads_limited("tesla", tesla_has_vehicle_bus(CP_SP), lambda sb=screen_button: sb,
+                                 lambda cp_sp=CP_SP, tl=tilt_left, tr=tilt_right: tesla_tilt_mads_configured(cp_sp, tl, tr))
+      if car_start != settings:
+        mismatches.append((vehicle_bus, swc, mads, screen_button, tilt_left, tilt_right, car_start))
+    self.assertEqual(mismatches, [], "(vehicle_bus, swc_status, mads, screen_button, tilt_left, tilt_right, car_start_says)")
+
+  def test_the_stored_params_alone_would_disagree(self):
+    """Guards the sweep above: the params-only form (what the settings pages read before the HAS_SWC_STATUS gate) must
+    disagree with the car start somewhere, or the equivalence would prove nothing about the gate."""
+    CP = structs.CarParams()
+    CP.brand = "tesla"
+    CP_SP = _cp_sp(True)  # a vehicle bus without VCLEFT_switchStatus
+    values = {"Mads": True, "TeslaMadsScreenButton": int(MadsScreenButtonType.OFF), "TeslaRightScrollTiltLeft": ScrollTiltFunction.PERSONALITY,
+              "TeslaRightScrollTiltRight": ScrollTiltFunction.MADS}
+    _initialize_tesla_scroll_tilt(CP, CP_SP, {k: str(v) for k, v in values.items()})
+    params = mock.MagicMock()
+    params.get = mock.MagicMock(side_effect=lambda k, **kw: values[k])
+    params.get_bool = mock.MagicMock(side_effect=lambda k, **kw: bool(values[k]))
+    self.assertTrue(get_mads_limited_brands(CP, CP_SP, params))
+    self.assertFalse(tesla_tilt_mads(CP_SP))  # opendbc mapped no tilt: the car has no MADS button
+    self.assertFalse(is_mads_limited("tesla", True, lambda: MadsScreenButtonType.OFF,
+                                     lambda: tesla_tilt_mads_selected(ScrollTiltFunction.PERSONALITY, ScrollTiltFunction.MADS)))
+    self.assertTrue(is_mads_limited("tesla", True, lambda: MadsScreenButtonType.OFF,
+                                    lambda: tesla_tilt_mads_configured(CP_SP, ScrollTiltFunction.PERSONALITY, ScrollTiltFunction.MADS)))
 
 
 if __name__ == "__main__":

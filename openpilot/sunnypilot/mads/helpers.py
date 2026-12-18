@@ -61,6 +61,28 @@ def tesla_tilt_mads_selected(tilt_left: int | None, tilt_right: int | None) -> b
   return ScrollTiltFunction.MADS in (tilt_left, tilt_right)
 
 
+def tesla_has_swc_status(CP_SP: structs.CarParamsSP | None) -> bool:
+  """True when the car start detected VCLEFT_switchStatus (an 8-byte 0x3C2) on the vehicle bus: HAS_SWC_STATUS, without
+  which opendbc maps no right scroll-wheel tilt click at all. CP_SP is None in the UI until a car has been seen once."""
+  return CP_SP is not None and bool(CP_SP.flags & TeslaFlagsSP.HAS_SWC_STATUS)
+
+
+def tesla_tilt_mads_configured(CP_SP: structs.CarParamsSP | None, tilt_left: int | None, tilt_right: int | None) -> bool:
+  """The settings pages' answer to "is a right scroll-wheel tilt click a MADS button": a stored tilt param on MADS
+  (tesla_tilt_mads_selected) on a car whose last start detected VCLEFT_switchStatus (tesla_has_swc_status). Where
+  is_mads_limited reads the tilt (a vehicle-bus Tesla), it gives the car start's tesla_tilt_mads_at_car_start answer over
+  every input: with MADS on, opendbc sets TILT_*_MADS only with HAS_SWC_STATUS, and with MADS off the car start reads the
+  same stored selection behind the same bit (mads/tests/test_mads_limited_parity.py runs opendbc's own mapping to pin
+  it). sunnylink mirrors it through the tesla_has_swc_status capability.
+
+  Caveat, a transition window on the comma 3X panel: a CarParamsSPPersistent written by a tree older than the tilt
+  buttons lacks HAS_SWC_STATUS. If the screen button is switched to Off after that tree's last full car start, the panel
+  forces Disengage-on-brake and UEM on, which the next car start (an 8-byte 0x3C2, MADS on, a tilt on MADS) would not
+  have forced, and does not undo. It lasts only until the first car start on a tree with the tilt buttons. The comma 4
+  has no MADS panel, and sunnylink only disables the controls (no write)."""
+  return tesla_has_swc_status(CP_SP) and tesla_tilt_mads_selected(tilt_left, tilt_right)
+
+
 def tesla_tilt_mads_at_car_start(CP_SP: structs.CarParamsSP | None, params: Params) -> bool:
   """The car start's answer to "is a right scroll-wheel tilt click a MADS button": the EFFECTIVE CP_SP flags
   (tesla_tilt_mads). With MADS off, opendbc _initialize_tesla_scroll_tilt maps no click to MADS (there is no MADS to
@@ -69,7 +91,7 @@ def tesla_tilt_mads_at_car_start(CP_SP: structs.CarParamsSP | None, params: Para
   MADS is on, and a drive with MADS off must not persist the limited set's writes it would then never undo."""
   if tesla_tilt_mads(CP_SP):
     return True
-  if CP_SP is None or not CP_SP.flags & TeslaFlagsSP.HAS_SWC_STATUS or params.get_bool("Mads"):
+  if not tesla_has_swc_status(CP_SP) or params.get_bool("Mads"):
     return False
   return tesla_tilt_mads_selected(params.get("TeslaRightScrollTiltLeft", return_default=True),
                                   params.get("TeslaRightScrollTiltRight", return_default=True))
@@ -90,7 +112,8 @@ def is_mads_limited(brand: str, has_vehicle_bus: bool, screen_button: Callable[[
   read only for a vehicle-bus Tesla: rivian returns first, and test_rivian_forced_to_disengage asserts
   params.get is never called for it. tilt_mads is a lazy getter returning True when a right scroll-wheel tilt click
   is a MADS button, read only for a vehicle-bus Tesla whose screen button is Off. The car start passes the effective
-  CP_SP flags (tesla_tilt_mads_at_car_start), the settings pages the stored params (tesla_tilt_mads_selected).
+  CP_SP flags (tesla_tilt_mads_at_car_start), the settings pages the stored params gated on the last car start's
+  HAS_SWC_STATUS (tesla_tilt_mads_configured); the two agree over every input.
   """
   if brand == "rivian":
     return True

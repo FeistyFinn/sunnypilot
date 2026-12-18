@@ -14,6 +14,8 @@ from __future__ import annotations
 
 from typing import cast
 
+from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP
+from openpilot.cereal import custom
 from openpilot.sunnypilot.sunnylink.capabilities import (
   CAPABILITY_DEFAULTS,
   CAPABILITY_FIELDS,
@@ -143,3 +145,42 @@ class TestManualFingerprint(OpenpilotTestCase):
   def test_false_without_a_platform(self):
     for bundle in (None, {}, {"brand": "tesla"}, {"platform": "", "brand": "tesla"}):
       assert generate_capabilities(cast(Params, _BundleParams(bundle)))["manual_fingerprint"] is False, bundle
+
+
+class _CarParamsSPParams:
+  """Only CarParamsSPPersistent is set, from the given CP_SP.flags; every other key reads as unset."""
+  def __init__(self, flags: int):
+    self._cp_sp = custom.CarParamsSP.new_message(flags=int(flags)).to_bytes()
+
+  def get(self, key, *args, **kwargs):
+    return self._cp_sp if key == "CarParamsSPPersistent" else None
+
+  def get_bool(self, key, *args, **kwargs):
+    return False
+
+
+class TestTeslaHasSwcStatus(OpenpilotTestCase):
+  """tesla_has_swc_status: the last car start saw VCLEFT_switchStatus (an 8-byte 0x3C2) on the vehicle bus, the
+  HAS_SWC_STATUS bit of CarParamsSPPersistent. Additive, so no PROTOCOL_VERSION bump. The MADS-limited macros read it, as
+  the device's MADS panel does (helpers.tesla_tilt_mads_configured): without it the car start maps no right scroll-wheel
+  tilt click, so a tilt param on MADS is no MADS button."""
+
+  def test_field_registered(self):
+    assert "tesla_has_swc_status" in CAPABILITY_FIELDS
+    assert "tesla_has_swc_status" in CAPABILITY_LABELS
+    assert "tesla_has_swc_status" in CAR_CAPABILITY_FIELDS   # CarParamsSP-derived, like tesla_has_vehicle_bus
+
+  def test_default_is_false(self, caps):
+    assert caps["tesla_has_swc_status"] is False
+
+  def test_true_with_the_bit(self):
+    for flags in (TeslaFlagsSP.HAS_SWC_STATUS, TeslaFlagsSP.HAS_VEHICLE_BUS | TeslaFlagsSP.HAS_SWC_STATUS):
+      caps = generate_capabilities(cast(Params, _CarParamsSPParams(flags)))
+      assert caps["tesla_has_swc_status"] is True, flags
+      assert caps["tesla_has_vehicle_bus"] is bool(flags & TeslaFlagsSP.HAS_VEHICLE_BUS), flags
+
+  def test_false_without_the_bit(self):
+    # the tilt flags are the previous drive's mapping, not the switch status, so they must not stand in for it
+    for flags in (0, TeslaFlagsSP.HAS_VEHICLE_BUS, TeslaFlagsSP.HAS_VEHICLE_BUS | TeslaFlagsSP.TILT_RIGHT_MADS | TeslaFlagsSP.TILT_LEFT_MADS):
+      caps = generate_capabilities(cast(Params, _CarParamsSPParams(flags)))
+      assert caps["tesla_has_swc_status"] is False, flags

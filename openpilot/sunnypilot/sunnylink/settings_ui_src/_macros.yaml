@@ -38,10 +38,11 @@ macros:
   # writes the device overwrites at the next car start.
   # Limited (3-toggle subset, toggles disabled) = Rivian, or Tesla with no vehicle bus, or a vehicle-bus
   # Tesla with no MADS button at all: its screen-button gesture is Off (TeslaMadsScreenButton ==
-  # MadsScreenButtonType.OFF == 0) AND neither right scroll-wheel tilt click is mapped to MADS
-  # (TeslaRightScrollTiltLeft / TeslaRightScrollTiltRight == ScrollTiltFunction.MADS == 2). This page reads
-  # the stored params, like the device's settings panel; the car start maps a tilt only when it also
-  # detects VCLEFT_switchStatus on the vehicle bus.
+  # MadsScreenButtonType.OFF == 0) AND no right scroll-wheel tilt click is a MADS button. A tilt is one when
+  # the last car start detected VCLEFT_switchStatus (capability tesla_has_swc_status, an 8-byte 0x3C2 on the
+  # vehicle bus, without which the car start maps no tilt) AND a tilt param selects MADS
+  # (TeslaRightScrollTiltLeft / TeslaRightScrollTiltRight == ScrollTiltFunction.MADS == 2): the device's
+  # settings panel reads the same (helpers.tesla_tilt_mads_configured), which equals the car start's answer.
   mads_full_platforms:
     - type: not
       condition:
@@ -59,9 +60,14 @@ macros:
                     conditions:
                       - {type: param, key: TeslaMadsScreenButton, equals: 0}
                       - type: not
-                        condition: {type: param, key: TeslaRightScrollTiltLeft, equals: 2}
-                      - type: not
-                        condition: {type: param, key: TeslaRightScrollTiltRight, equals: 2}
+                        condition:
+                          type: all
+                          conditions:
+                            - {type: capability, field: tesla_has_swc_status, equals: true}
+                            - type: any
+                              conditions:
+                                - {type: param, key: TeslaRightScrollTiltLeft, equals: 2}
+                                - {type: param, key: TeslaRightScrollTiltRight, equals: 2}
 
   # Inverse of mads_full_platforms: present only on the limited platforms.
   # Useful for "show this only on rivian/tesla-no-bus/tesla-without-a-MADS-button" toggles.
@@ -80,9 +86,14 @@ macros:
                   conditions:
                     - {type: param, key: TeslaMadsScreenButton, equals: 0}
                     - type: not
-                      condition: {type: param, key: TeslaRightScrollTiltLeft, equals: 2}
-                    - type: not
-                      condition: {type: param, key: TeslaRightScrollTiltRight, equals: 2}
+                      condition:
+                        type: all
+                        conditions:
+                          - {type: capability, field: tesla_has_swc_status, equals: true}
+                          - type: any
+                            conditions:
+                              - {type: param, key: TeslaRightScrollTiltLeft, equals: 2}
+                              - {type: param, key: TeslaRightScrollTiltRight, equals: 2}
 
   # Hide on sunnypilot release branches (is_release is hardcoded False everywhere; is_sp_release is the active gate).
   release_branches_hide:
