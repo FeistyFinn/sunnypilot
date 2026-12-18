@@ -14,7 +14,8 @@ the capability fields; this file evaluates the rules and compares the RESULTS ov
 The right scroll-wheel tilt is the one input the two callers read differently: the car start from its effective CP_SP
 flags (a tilt maps to MADS only when the car also has VCLEFT_switchStatus), the settings pages from the stored params.
 The YAML mirrors the settings-page form, so the sweep feeds is_mads_limited the params form here, and
-TestGetMadsLimitedBrandsDelegates pins that the car start never reads the tilt params.
+TestGetMadsLimitedBrandsDelegates pins that the car start reads the tilt params only with MADS off (where opendbc maps no
+click to MADS, so the flags cannot tell) on a car that has VCLEFT_switchStatus.
 """
 import itertools
 import operator
@@ -27,7 +28,7 @@ import yaml
 from opendbc.car import structs
 from opendbc.sunnypilot.car.tesla.values import MadsScreenButtonType, ScrollTiltFunction, TeslaFlagsSP
 from openpilot.sunnypilot.mads.helpers import (get_mads_limited_brands, is_mads_limited, tesla_has_vehicle_bus, tesla_tilt_mads,
-                                               tesla_tilt_mads_selected)
+                                               tesla_tilt_mads_at_car_start, tesla_tilt_mads_selected)
 from openpilot.sunnypilot.sunnylink.tools.compile_settings_ui import DEFAULT_SRC, _resolve_refs
 
 # Every input the rules may read. A rule that reads anything else makes test_rules_read_only_swept_inputs fail,
@@ -219,12 +220,13 @@ class TestIsMadsLimited(unittest.TestCase):
 
 class TestGetMadsLimitedBrandsDelegates(unittest.TestCase):
   @staticmethod
-  def _params(screen_button: int, tilt_param: int = ScrollTiltFunction.OFF):
+  def _params(screen_button: int, tilt_param: int = ScrollTiltFunction.OFF, mads: bool = True):
     """Params mocked PER KEY: TeslaMadsScreenButton OFF and MadsSteeringMode REMAIN_ACTIVE are both 0, so a blanket mock
     would answer both keys. The tilt params hold tilt_param, so a car start that read them would show it."""
     values = {"TeslaMadsScreenButton": int(screen_button), "TeslaRightScrollTiltLeft": tilt_param, "TeslaRightScrollTiltRight": tilt_param}
     params = mock.MagicMock()
     params.get = mock.MagicMock(side_effect=lambda k, **kw: values[k])
+    params.get_bool = mock.MagicMock(side_effect=lambda k, **kw: {"Mads": mads}[k])
     return params
 
   def test_device_entry_point_matches_the_predicate(self):
@@ -249,6 +251,30 @@ class TestGetMadsLimitedBrandsDelegates(unittest.TestCase):
     for tilt_flags in (TeslaFlagsSP.TILT_LEFT_MADS, TeslaFlagsSP.TILT_RIGHT_MADS):
       with self.subTest(tilt_flags=tilt_flags):
         self.assertFalse(get_mads_limited_brands(CP, _cp_sp(True, tilt_flags), self._params(MadsScreenButtonType.OFF)))
+
+  def test_mads_off_takes_the_stored_tilt_on_a_car_with_the_switch_status(self):
+    """With MADS off the car start maps no click to MADS (opendbc: no MADS to toggle, and the panda would RX check
+    0x3C2 for it), so the flags cannot tell. On a car whose start saw VCLEFT_switchStatus the stored selection stands in:
+    that click is the car's MADS button once MADS is on, and a MADS-off drive must not persist the limited set's writes.
+    With MADS on, or without the switch status, the flags alone decide, as before."""
+    CP = structs.CarParams()
+    CP.brand = "tesla"
+    with_switch_status = _cp_sp(True, TeslaFlagsSP.HAS_SWC_STATUS)
+    for tilt in TILTS:
+      with self.subTest(tilt=tilt):
+        mads_selected = tilt == ScrollTiltFunction.MADS
+        self.assertEqual(not mads_selected, get_mads_limited_brands(CP, with_switch_status, self._params(MadsScreenButtonType.OFF, tilt, mads=False)))
+        self.assertEqual(mads_selected, tesla_tilt_mads_at_car_start(with_switch_status, self._params(MadsScreenButtonType.OFF, tilt, mads=False)))
+    for cp_sp, mads in ((with_switch_status, True), (_cp_sp(True), False), (None, False)):
+      with self.subTest(cp_sp=cp_sp, mads=mads):
+        params = self._params(MadsScreenButtonType.OFF, ScrollTiltFunction.MADS, mads=mads)
+        self.assertFalse(tesla_tilt_mads_at_car_start(cp_sp, params))
+        self.assertEqual({c.args[0] for c in params.get.call_args_list}, set(), "read a tilt param")
+    # a click the car start did map to MADS answers from the flags without reading any param
+    params = self._params(MadsScreenButtonType.OFF, mads=False)
+    self.assertTrue(tesla_tilt_mads_at_car_start(_cp_sp(True, TeslaFlagsSP.HAS_SWC_STATUS | TeslaFlagsSP.TILT_RIGHT_MADS), params))
+    params.get.assert_not_called()
+    params.get_bool.assert_not_called()
 
 
 if __name__ == "__main__":
