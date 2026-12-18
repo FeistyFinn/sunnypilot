@@ -135,6 +135,7 @@ class MadsMonitor(Monitor):
     self.det = MadsEventDetector()          # grant/storm/timeout logic, shared with transcribe_events.py
     # the MADS button behind each lkas event, from the raw CAN: fed by the replay only (on_raw), so live it is "unknown"
     self.lkas_source = LkasSourceAttributor()
+    self._prev_seg = -1                     # replay: the last segment number (a route starts at segment 0)
     # display-only cached state (mirror storm_state_dump.py); the event logic lives in self.det
     self.lat_active = self.enabled_cc = None
     self.ss_en = self.ss_act = None
@@ -143,8 +144,15 @@ class MadsMonitor(Monitor):
 
   def on_raw(self, w: str, msg, t: float) -> None:
     """Replay only: every logged message, before the subscribed ones reach update(). The vehicle-bus frames and the car
-    start's flags name the MADS button behind each lkas event (a live watcher never subscribes to the raw CAN)."""
-    if w == "can":
+    start's flags name the MADS button behind each lkas event (a live watcher never subscribes to the raw CAN). A
+    ("segment", number) marker starts each segment: after a missing one (or a route whose first local segment is not 0)
+    whether a button fell in the gap is unknown, so the levels are forgotten, as transcribe_events does."""
+    if w == "segment":
+      if msg is not None:
+        if msg != self._prev_seg + 1:
+          self.lkas_source.reset()
+        self._prev_seg = msg
+    elif w == "can":
       for c in msg.can:
         if c.address in SOURCE_ADDRS:
           self.lkas_source.on_frame(t, c.address, c.src, bytes(c.dat))
@@ -272,22 +280,36 @@ class ReplaySubMaster:
   """Minimal SubMaster-like shim over LogReader for offline --replay: exposes sm[svc], sm.updated[svc],
   sm.alive[svc] and sm.update() so the live monitors run UNCHANGED. One message per update(); time comes
   from logMonoTime. Retains the latest Event per service (_keepalive) so cached capnp readers stay valid
-  across segment boundaries (LogReader frees a segment's events once it advances)."""
+  across segment boundaries (LogReader frees a segment's events once it advances). The raw hooks also get a
+  ("segment", number, t) marker before each path's messages (number None when the path names no <route>--<n>)."""
 
   def __init__(self, services: list[str], paths: list[str], raw_hooks=()):
-    from openpilot.tools.lib.logreader import LogReader
     self.services = list(services)
     self.raw_hooks = list(raw_hooks)   # (which, msg, t) for EVERY logged message, subscribed or not, in log order
     self._data: dict = dict.fromkeys(self.services)
     self._keepalive: dict = {}
     self.updated = dict.fromkeys(self.services, False)
     self.alive = dict.fromkeys(self.services, False)
-    self._iter = iter(LogReader(paths, sort_by_time=True))
+    self._iter = self._messages(paths)
     self._t0 = None
     self.t = 0.0
     self.done = False
     self.seen: set[str] = set()     # every service name logged (subscribed or not): fork vs stock evidence
     self.init_fields: dict | None = None
+
+  @staticmethod
+  def _messages(paths: list[str]):
+    """(segment number, None) before each path's messages, then (segment number, message) in time order: one
+    LogReader per path, the same order as one over all of them (it sorts within each file)"""
+    from openpilot.tools.lib.logreader import LogReader
+    for p in paths:
+      try:
+        seg_no = logio._seg_idx(p)
+      except (IndexError, ValueError):
+        seg_no = None
+      yield seg_no, None
+      for msg in LogReader([p], sort_by_time=True):
+        yield seg_no, msg
 
   def __getitem__(self, s: str):
     return self._data[s]
@@ -297,10 +319,14 @@ class ReplaySubMaster:
       self.updated[s] = False
     while True:
       try:
-        msg = next(self._iter)
+        seg_no, msg = next(self._iter)
       except StopIteration:
         self.done = True
         return
+      if msg is None:
+        for hook in self.raw_hooks:
+          hook("segment", seg_no, self.t)
+        continue
       if self._t0 is None:
         self._t0 = msg.logMonoTime
       self.t = (msg.logMonoTime - self._t0) / 1e9

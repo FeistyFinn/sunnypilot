@@ -58,16 +58,16 @@ def _extra(sec: float, kind: str, value):
   return m
 
 
-def _route(tmp_path, name: str, fork: bool, extra=()) -> str:
-  """A 1 s synthetic segment: initData + the stock MADS inputs, plus onroadEventsSP/carStateSP iff fork, plus `extra`
-  (sec, kind, value) messages after it (_extra)."""
+def _route(tmp_path, name: str, fork: bool, extra=(), seg: int = 0, t0: float = 0.0) -> str:
+  """A 1 s synthetic segment `seg` starting at t0: initData + the stock MADS inputs, plus onroadEventsSP/carStateSP iff
+  fork, plus `extra` (sec, kind, value) messages after it (_extra)."""
   init = messaging.new_message("initData")
-  init.logMonoTime = 0
+  init.logMonoTime = _ns(t0)
   init.initData.deviceType = "mici"
   init.initData.gitRemote = FORK_REMOTE if fork else STOCK_REMOTE
   msgs = [init]
   for i in range(10):
-    t = 0.01 + i * 0.1
+    t = t0 + 0.01 + i * 0.1
     ps = messaging.new_message("pandaStates", 1)
     ps.pandaStates[0].safetyModel = "tesla"
     cc = messaging.new_message("carControl")
@@ -82,10 +82,10 @@ def _route(tmp_path, name: str, fork: bool, extra=()) -> str:
       m.logMonoTime = _ns(t + k * 0.001)
       msgs.append(m)
   msgs += [_extra(*e) for e in extra]
-  seg = os.path.join(str(tmp_path), f"{name}--0")
-  os.makedirs(seg, exist_ok=True)
-  save_log(os.path.join(seg, "rlog.zst"), [m.as_reader() for m in msgs])
-  return seg
+  sd = os.path.join(str(tmp_path), f"{name}--{seg}")
+  os.makedirs(sd, exist_ok=True)
+  save_log(os.path.join(sd, "rlog.zst"), [m.as_reader() for m in msgs])
+  return sd
 
 
 def _replay_summary(seg: str, mode: str = "mads") -> list[str]:
@@ -135,6 +135,24 @@ class TestMadsVerdict(OpenpilotTestCase):
     summary = lines[-1]
     assert "MADS lkas_taps=2 " in summary, summary
     assert " lkas_src=screen:1,tilt:1 -> CLEAN" in summary, summary
+
+  def test_a_missing_segment_forgets_the_button_levels(self, tmp_path):
+    # the tilt is held at the end of segment 0. With segment 1 missing, whether it was released in between is unknown,
+    # so the first frame after the gap may be the press behind the tap that follows; right after segment 0 it is the
+    # same held level, no rise. transcribe_events names the tap the same way (the documented per-route parity)
+    flags = int(TeslaFlagsSP.HAS_VEHICLE_BUS | TeslaFlagsSP.HAS_SWC_STATUS | TeslaFlagsSP.TILT_RIGHT_MADS)
+    tilt_on = [(0x3C2, bytes([0x29, 0x59, 0, 0, 0, 0, 0, 0]))]
+    for later, source in ((2, "tilt"), (1, "unknown")):
+      with self.subTest(later_segment=later):
+        root, t0 = tmp_path / f"gap{later}", 60.0 * later
+        _route(root, "vtbgap01--0123456789", fork=True, extra=[(0.5, "carParamsSP", flags), (0.9, "can", tilt_on)])
+        seg = _route(root, "vtbgap01--0123456789", fork=True, seg=later, t0=t0,
+                     extra=[(t0 + 0.5, "can", tilt_on), (t0 + 0.503, "lkas", None)])
+        summary = _replay_summary(str(root))
+        assert f" lkas_src={source}:1 -> " in summary[0], summary
+        transcribe_events.transcribe_route(str(root))
+        with open(os.path.join(seg, "events.jsonl")) as f:
+          self.assertEqual([e["source"] for e in map(json.loads, f) if e["event"] == "mads_lkas"], [source])
 
   def test_inertia_no_data_on_stock_route(self, tmp_path):
     summary = _replay_summary(_route(tmp_path, "vtbstk02--0123456789", fork=False), mode="both")
