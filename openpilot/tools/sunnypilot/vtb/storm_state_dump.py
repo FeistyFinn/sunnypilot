@@ -7,6 +7,7 @@ import os
 
 from opendbc.car import structs
 from openpilot.tools.lib.logreader import LogReader
+from openpilot.tools.sunnypilot.vtb import logio
 
 ButtonType = structs.CarState.ButtonEvent.Type
 WINDOWS = [(108.0, 120.0)]
@@ -17,6 +18,7 @@ def in_win(rt):
 
 
 def main(seg_paths):
+  logio.refuse_unless_offroad("storm_state_dump")   # a full rlog decode: never on a moving comma
   t0 = None
   # latest cached state
   cal = pal = None              # controlsAllowed, controlsAllowedLateral (chosen panda)
@@ -64,5 +66,5 @@ if __name__ == "__main__":
   # Segment dirs are required: the old fallback pointed at one historical route's on-device paths,
   # which exist on no current device.
   if not sys.argv[1:]:
-    sys.exit("usage: storm_state_dump.py <segment dir> [<segment dir> ...]   (e.g. /data/media/0/realdata/<route>--0)")
+    sys.exit("usage: storm_state_dump.py <segment dir> [<segment dir> ...]   (pulled <route>--<n> directories)")
   sys.exit(main(sys.argv[1:]))

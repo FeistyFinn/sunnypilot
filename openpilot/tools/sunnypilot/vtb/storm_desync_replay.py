@@ -34,9 +34,8 @@ ticked, so its RX-check lag and heartbeat exits are not modeled.
 Build/deps: the safety lib compiles on the fly (cffi + cc), in the superproject venv or opendbc's:
   .venv/bin/python openpilot/tools/sunnypilot/vtb/storm_desync_replay.py <seg> [<seg> ...]
   .venv/bin/python openpilot/tools/sunnypilot/vtb/storm_desync_replay.py <seg> --fingers 5 --tilt-right mads
-On the device:
-  PYTHONPATH=/data/openpilot /usr/local/venv/bin/python \
-    /data/openpilot/openpilot/tools/sunnypilot/vtb/storm_desync_replay.py /data/media/0/realdata/<route>--0 [...]
+On a comma it refuses unless IsOffroad == 1 (a full rlog decode plus the safety compile must never compete with a moving
+comma's control stack), so run it on the Mac against pulled drives.
 """
 from __future__ import annotations
 
@@ -53,6 +52,7 @@ from opendbc.sunnypilot.car.tesla.carstate_ext import TILT_FLAGS, CarStateExt, t
 from opendbc.sunnypilot.car.tesla.values import MadsScreenButtonType, ScrollTiltFunction, TeslaFlagsSP, TeslaSafetyFlagsSP
 
 from openpilot.tools.lib.logreader import LogReader
+from openpilot.tools.sunnypilot.vtb import logio
 from openpilot.tools.sunnypilot.vtb.mads_events import SOURCE_ADDRS, SWITCH_ADDR, VEHICLE_BUS
 
 ButtonType = structs.CarState.ButtonEvent.Type
@@ -268,6 +268,7 @@ def report(res: ReplayResult) -> int:
 
 
 def main(argv: list[str]) -> int:
+  logio.refuse_unless_offroad("storm_desync_replay")   # a full rlog decode: never on a moving comma
   ap = argparse.ArgumentParser(description="Replay a route's MADS button frames through openpilot and the panda safety.")
   # segments are required: the old fallback named one historical route's on-device paths
   ap.add_argument("segs", nargs="+", help="segment directories (each holding rlog.zst), in order")

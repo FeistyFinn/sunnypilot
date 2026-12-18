@@ -56,6 +56,7 @@ from openpilot.selfdrive.controls.lib.drive_helpers import clip_curvature, curv_
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
 from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
 from openpilot.tools.lib.logreader import LogReader
+from openpilot.tools.sunnypilot.vtb import logio
 
 LAT_SMOOTH_SECONDS = 0.0  # modeld.py
 LONG_SMOOTH_SECONDS = 0.3  # modeld.py
@@ -665,6 +666,7 @@ def _metal_defaults() -> None:
 
 
 def main():
+  logio.refuse_unless_offroad("model_reset_replay")   # a full rlog decode: never on a moving comma
   _metal_defaults()
   parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
   parser.add_argument('segments', nargs='+', help='segment directories (<route>--<seg>) holding rlog + fcamera/ecamera.hevc')

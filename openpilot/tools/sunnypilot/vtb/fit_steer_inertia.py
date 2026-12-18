@@ -543,6 +543,7 @@ def _print_route_devices(routes: list[str], device: str | None) -> None:
 
 
 def main():
+  logio.refuse_unless_offroad("fit_steer_inertia")   # a full rlog decode: never on a moving comma
   ap = argparse.ArgumentParser(description="Derive STEER_INERTIA_J from baseline VTB drive logs")
   ap.add_argument("--routes", nargs="*", default=None, help="route names (default: all local drives, every device)")
   ap.add_argument("--rc", nargs="*", type=float, default=[DEFAULT_RC], help="alpha LPF RC value(s) to try")

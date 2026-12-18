@@ -4,9 +4,12 @@ Unlike test_fit_steer_inertia.py (which mocks at the numpy-dict level), these ex
 rlog -> arrays path: a synthetic rlog is built with save_log()/new_message() and read back through
 resolve_segments -> read_signals -> signals.npz cache, plus the fit/analyze_shadow load_route adapters.
 """
+import importlib
+import inspect
 import json
 import os
 import pathlib
+import sys
 import tempfile
 from unittest import mock
 
@@ -348,3 +351,34 @@ class TestOnCommaOffroadGuard(OpenpilotTestCase):
     self.assertFalse(self._guard(True, True))                     # IsOffroad == 1 -> allowed
     self.assertTrue(self._guard(True, False))                     # onroad, or IsOffroad cleared at manager start
     self.assertTrue(self._guard(True, RuntimeError("params")))   # unreadable on the device -> fail closed
+
+
+# Every rlog-decoding VTB tool whose main() starts with logio.refuse_unless_offroad. live_watch, transcribe_events and
+# jetlink_events carry their own guard, re-checked while they run (TestLiveOffroadRecheck and their own tests).
+GUARDED_TOOLS = ("analyze_shadow", "device_health", "diagnose_inertia_id", "eval_inertia_physics", "eval_integrated",
+                 "fit_steer_inertia", "logio", "model_reset_replay", "storm_button_replay", "storm_desync_replay",
+                 "storm_epas_dump", "storm_event_dump", "storm_state_dump")
+
+
+class TestRefuseUnlessOffroad(OpenpilotTestCase):
+  """An rlog decode on a moving comma steals CPU from the control stack (commIssue, then a disengage), so each tool
+  refuses before it parses anything unless the comma is confirmed offroad; off-device it runs freely."""
+
+  def test_the_helper(self):
+    with mock.patch.object(logio, "on_comma_and_not_offroad", return_value=False):
+      self.assertIsNone(logio.refuse_unless_offroad("tool"))
+    with mock.patch.object(logio, "on_comma_and_not_offroad", return_value=True):
+      with self.assertRaises(SystemExit) as cm:
+        logio.refuse_unless_offroad("tool")
+    assert str(cm.exception.code).startswith("tool: refusing to run on a comma that is not confirmed offroad"), cm.exception.code
+
+  def test_every_rlog_tool_refuses_first(self):
+    for name in GUARDED_TOOLS:
+      with self.subTest(tool=name):
+        main = importlib.import_module(f"openpilot.tools.sunnypilot.vtb.{name}").main
+        # --help / no segments: a main() that parsed or decoded before the guard exits some other way, quickly
+        args = ([],) if inspect.signature(main).parameters else ()
+        with mock.patch.object(logio, "on_comma_and_not_offroad", return_value=True), \
+             mock.patch.object(sys, "argv", [name, "--help"]), self.assertRaises(SystemExit) as cm:
+          main(*args)
+        assert str(cm.exception.code).startswith(f"{name}: refusing to run"), cm.exception.code

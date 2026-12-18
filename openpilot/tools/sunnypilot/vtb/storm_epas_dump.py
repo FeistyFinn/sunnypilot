@@ -6,6 +6,7 @@ import sys
 import os
 
 from openpilot.tools.lib.logreader import LogReader
+from openpilot.tools.sunnypilot.vtb import logio
 
 WINDOWS = [(16.5, 20.0), (124.5, 127.5)]
 DISENGAGE_TORQUE = 500  # cNm (tesla.h TESLA_STEERING_DISENGAGE_TORQUE)
@@ -16,6 +17,7 @@ def in_win(rt):
 
 
 def main(seg_paths):
+  logio.refuse_unless_offroad("storm_epas_dump")   # a full rlog decode: never on a moving comma
   t0 = None
   hol = tbt = None      # hands_on_level, torsion_bar_torque (cNm)
   pal = None            # controls_allowed_lateral
@@ -63,5 +65,5 @@ if __name__ == "__main__":
   # Segment dirs are required: the old fallback pointed at one historical route's on-device paths,
   # which exist on no current device.
   if not sys.argv[1:]:
-    sys.exit("usage: storm_epas_dump.py <segment dir> [<segment dir> ...]   (e.g. /data/media/0/realdata/<route>--0)")
+    sys.exit("usage: storm_epas_dump.py <segment dir> [<segment dir> ...]   (pulled <route>--<n> directories)")
   sys.exit(main(sys.argv[1:]))
