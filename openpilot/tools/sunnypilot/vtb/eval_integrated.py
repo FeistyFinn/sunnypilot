@@ -8,12 +8,19 @@ changes fall outside that set, so this tool does a direct `LogReader` pass and s
   1. SCC-V anticipatory curve braking   -> longitudinalPlanSP.smartCruiseControl.vision
   2. Coop opposing-direction + cap       -> carStateSP.coopSteering.{angleOverride,blendedAngleDeg}
   3. ACC-cancel buttonEvents append fix  -> carState.buttonEvents(cancel) + onroadEventsSP(manualLongitudinalRequired)
-  4. Scroll-wheel gap-adjust gesture      -> carState.buttonEvents(gapAdjustCruise) + carState.genericToggle
+  4. Right scroll-wheel tilt buttons    -> carParamsSP.flags (each click: Personality / MADS / off) + carState.buttonEvents
+                                            (gapAdjustCruise = a tilt on Personality; lkas, named by its MADS button
+                                            from the raw vehicle-bus CAN) + can (VCLEFT_switchStatus 0x3C2 mux 1)
   5. Panda #6 heartbeat engaged-gating   -> pandaStates.{safetyModel,heartbeatLost,faultStatus,controlsAllowed}
                                             + onroadEvents.{commIssue,controlsMismatch,relayMalfunction}
 
 Each change gets a one-line verdict. "not exercised" (a feature that never had the conditions to
 fire on this drive) is reported distinctly from "misbehaved" so absence isn't read as breakage.
+
+carState.genericToggle (UI_warning.scrollWheelPressed) is context only, never a button: it rises on ANY scroll-wheel
+activity, rolls included. The removed gas+scroll "gap-adjust" combo read it as a press and stepped the driving
+personality whenever the driver rolled the set speed with the gas held, so a gapAdjustCruise with no tilt on
+Personality behind it is flagged as that shape coming back.
 
 Offline only (reads pulled rlogs on the Mac). Reuses logio.resolve_segments + LogReader, matching
 the conventions of the sibling analyzers (bootstrap block, --routes CLI, per-route text + verdict).
@@ -38,7 +45,10 @@ except ModuleNotFoundError:
 
 import numpy as np
 
+from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP
 from openpilot.tools.sunnypilot.vtb import logio
+from openpilot.tools.sunnypilot.vtb.mads_events import (SOURCE_ADDRS, SOURCE_TILT, SOURCE_WINDOW_S, SWITCH_ADDR, SWITCH_ON,
+                                                       VEHICLE_BUS, LkasSourceAttributor)
 
 # --- constants (Tesla coop; derivations from opendbc/opendbc/car/tesla/values.py + coop_steering.py) ---
 DT_LAT_CTRL = 0.02                     # DT_CTRL(0.01) * Tesla STEER_STEP(2)
@@ -59,6 +69,10 @@ def _pct(a, p):
   return float(np.percentile(a, p)) if len(a) else 0.0
 
 
+def _tilt_function(flags: int, personality_flag: TeslaFlagsSP, mads_flag: TeslaFlagsSP) -> str:
+  return "MADS" if flags & mads_flag else "Personality" if flags & personality_flag else "off"
+
+
 class RouteEval:
   def __init__(self):
     # SCC-V
@@ -77,8 +91,15 @@ class RouteEval:
     self.cap_breaches = 0               # frames where delivered rate > ANGLE_RATE_CEIL_DPS
     # buttons
     self.btn = Counter()                # pressed-edge counts per ButtonType
-    self.generic_toggle_frames = 0
+    self.generic_toggle_frames = 0      # scrollWheelPressed: any wheel roll / tilt / press, context only
     self.cs_frames = 0
+    # right scroll-wheel tilt buttons
+    self.flags = None                   # carParamsSP.flags (the tilt mapping); None = not logged
+    self.lkas_source = LkasSourceAttributor()
+    self.lkas_src = Counter()           # lkas presses per MADS button (screen / tilt / screen+tilt / unknown)
+    self.click_on = [False, False]      # tilt-left / tilt-right ON in the last mux-1 frame
+    self.click_rise = [None, None]      # ...and when each last rose
+    self.gap_unexplained = 0            # gapAdjustCruise presses with no tilt on Personality rising just before
     # engagement
     self.engages = 0
     self.disengages = 0
@@ -125,6 +146,21 @@ class RouteEval:
       if m.carStateSP.coopSteering.coopActive:
         self.coop_active += 1
 
+    elif w == "can":
+      for c in m.can:
+        if c.address in SOURCE_ADDRS:
+          dat = bytes(c.dat)
+          self.lkas_source.on_frame(mono, c.address, c.src, dat)
+          if c.address == SWITCH_ADDR and c.src == VEHICLE_BUS and len(dat) >= 2 and (dat[0] & 0x03) == 1:  # mux 1 only
+            for i, on in enumerate(((dat[1] & 0x03) == SWITCH_ON, ((dat[1] >> 2) & 0x03) == SWITCH_ON)):
+              if on and not self.click_on[i]:
+                self.click_rise[i] = mono
+              self.click_on[i] = on
+
+    elif w == "carParamsSP":
+      self.flags = int(m.carParamsSP.flags)
+      self.lkas_source.configure(self.flags)
+
     elif w == "carState":
       cs = m.carState
       self.cs_frames += 1
@@ -133,6 +169,10 @@ class RouteEval:
       for be in cs.buttonEvents:
         if be.pressed:
           self.btn[str(be.type)] += 1
+          if str(be.type) == "lkas":
+            self.lkas_src[self.lkas_source.source(mono)] += 1
+          elif str(be.type) == "gapAdjustCruise" and not self._personality_tilt_rose(mono):
+            self.gap_unexplained += 1
 
     elif w == "selfdriveState":
       ss = m.selfdriveState
@@ -176,6 +216,16 @@ class RouteEval:
     elif w == "onroadEventsSP":
       for e in m.onroadEventsSP.events:   # SP variant wraps the list in .events (base onroadEvents is a direct list)
         self.onroad_events_sp[str(e.name)] += 1
+
+  def _tilt_mapping(self) -> tuple[str, str]:
+    flags = self.flags or 0
+    return (_tilt_function(flags, TeslaFlagsSP.TILT_LEFT_PERSONALITY, TeslaFlagsSP.TILT_LEFT_MADS),
+            _tilt_function(flags, TeslaFlagsSP.TILT_RIGHT_PERSONALITY, TeslaFlagsSP.TILT_RIGHT_MADS))
+
+  def _personality_tilt_rose(self, mono: float) -> bool:
+    """A click on Personality rose just before: the only gapAdjustCruise source on a Tesla"""
+    return any(function == "Personality" and rise is not None and 0.0 <= mono - rise <= SOURCE_WINDOW_S
+               for function, rise in zip(self._tilt_mapping(), self.click_rise, strict=True))
 
   def _coop_cap_pass(self, segs):
     """Second, lightweight join: blendedAngleDeg rate + angleOverride excursion during coop+latActive.
@@ -281,15 +331,23 @@ class RouteEval:
       v_cancel = f"OK — {cancels} cancel event(s) survived the append (would be 0 if clobbered)" + \
                  (f", {mlr} manualLongitudinalRequired follow-ups" if mlr else "")
 
-    # 4. gap-adjust gesture
+    # 4. right scroll-wheel tilt buttons
     gap = self.btn.get("gapAdjustCruise", 0)
-    L.append(f"  [gap-adjust]   gapAdjustCruise buttonEvents={gap}; genericToggle(scroll) frames={self.generic_toggle_frames}")
-    if gap == 0 and self.generic_toggle_frames == 0:
-      v_gap = "not exercised (no scroll-wheel gap-adjust combo used)"
-    elif gap:
-      v_gap = f"OK — {gap} gap-adjust gesture(s) fired"
+    left, right = self._tilt_mapping()
+    lkas_tilt = self.lkas_src.get(SOURCE_TILT, 0)
+    src = " ".join(f"{k}={v}" for k, v in sorted(self.lkas_src.items())) or "none"
+    L.append(f"  [tilt]         mapping: left={left} right={right}{'' if self.flags is not None else ' (no carParamsSP)'}; "
+             + f"gapAdjustCruise buttonEvents={gap} (no Personality tilt behind it: {self.gap_unexplained}); lkas by source: {src}")
+    L.append(f"                 genericToggle (scrollWheelPressed: any wheel roll/tilt/press, context only) frames={self.generic_toggle_frames}")
+    if self.gap_unexplained:
+      v_tilt = (f"UNEXPECTED — {self.gap_unexplained} gapAdjustCruise press(es) with no tilt on Personality behind them "
+                + "(the personality-drift shape of the removed gas+scroll combo)")
+    elif left == "off" and right == "off":
+      v_tilt = "not configured (no tilt mapped, or no VCLEFT_switchStatus on the vehicle bus at car start)"
+    elif gap == 0 and lkas_tilt == 0:
+      v_tilt = f"not exercised (no mapped tilt used; left={left} right={right})"
     else:
-      v_gap = f"scroll used ({self.generic_toggle_frames} frames) but no gas+scroll gap-adjust combo"
+      v_tilt = f"OK — {gap} personality press(es), {lkas_tilt} MADS toggle(s) from a tilt"
 
     # 5. panda heartbeat gating
     fs = " ".join(f"{k}={v}" for k, v in self.fault_status.most_common())
@@ -322,7 +380,7 @@ class RouteEval:
     L.append(f"    SCC-V curve braking : {v_sccv}")
     L.append(f"    coop opposing/cap   : {v_coop}")
     L.append(f"    ACC-cancel fix      : {v_cancel}")
-    L.append(f"    gap-adjust gesture  : {v_gap}")
+    L.append(f"    scroll-wheel tilts  : {v_tilt}")
     L.append(f"    panda #6 heartbeat  : {v_hb}")
     return "\n".join(L)
 
