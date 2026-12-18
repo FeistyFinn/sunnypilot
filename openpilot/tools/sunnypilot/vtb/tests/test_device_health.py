@@ -112,8 +112,9 @@ LINK_LOST_RAW = 26   # the fork's bigModelLinkLost ordinal, set by number so the
 
 
 def _perf_segment(tmp_path, name, log_name="rlog.zst") -> str:
-  """20 s of a drive: 8-core deviceState at 2 Hz (core 7 at 20..58 %), driverStateV2 at 20 Hz with one 3-frame hole,
-  modelV2 at 20 Hz handing over small -> big at 10 s, modeldLagging once and the big model's link lost once."""
+  """20 s of a drive: 8-core deviceState at 2 Hz (core 7 at 20..58 %), driverStateV2 at 20 Hz with one 3-frame hole at
+  15 s (past segment 0's start window), modelV2 at 20 Hz handing over small -> big at 10 s, modeldLagging once and the
+  big model's link lost once."""
   init = messaging.new_message("initData")
   init.logMonoTime = 0
   init.initData.deviceType = "mici"
@@ -126,7 +127,7 @@ def _perf_segment(tmp_path, name, log_name="rlog.zst") -> str:
     m.deviceState.cpuUsagePercent = [10, 10, 10, 10, 10, 10, 10, 20 + i]
     msgs.append(m)
   for i in range(400):
-    if i in (100, 101, 102):                       # a 200 ms hole in driver monitoring
+    if i in (300, 301, 302):                       # a 200 ms hole in driver monitoring, 15 s in
       continue
     m = messaging.new_message("driverStateV2")
     m.logMonoTime = int(i * 0.05e9) + 1
@@ -208,3 +209,70 @@ class TestDeviceHealthPerformance(OpenpilotTestCase):
     self.assertTrue(np.isnan(s["dm_max_gap_ms"]))
     rep = dh.build_report([s], float("nan"))
     assert not [a for a in rep["anomalies"] if "driver monitoring" in a]
+
+
+def _dm_segment(tmp_path, name, seg, hole_at_s) -> str:
+  """20 s of driverStateV2 at 20 Hz in segment `seg`, with one 400 ms gap (7 frames missing) starting at hole_at_s, and
+  deviceState at 2 Hz"""
+  init = messaging.new_message("initData")
+  init.logMonoTime = 0
+  init.initData.deviceType = "mici"
+  msgs = [init]
+  for i in range(40):
+    m = messaging.new_message("deviceState")
+    m.logMonoTime = int((i + 1) * 0.5e9)
+    m.deviceState.started = True
+    m.deviceState.maxTempC = 60.0
+    msgs.append(m)
+  i0 = round(hole_at_s / 0.05)
+  for i in range(400):
+    if i0 < i < i0 + 8:
+      continue
+    m = messaging.new_message("driverStateV2")
+    m.logMonoTime = int(i * 0.05e9) + 1
+    msgs.append(m)
+  sd = os.path.join(str(tmp_path), f"{name}--{seg}")
+  os.makedirs(sd, exist_ok=True)
+  path = os.path.join(sd, "rlog.zst")
+  save_log(path, [m.as_reader() for m in msgs])
+  return path
+
+
+class TestDeviceHealthDmStartGap(OpenpilotTestCase):
+  """Every drive shows one ~400 ms driver-monitoring gap about 3 s into segment 0, as driver monitoring comes up onroad.
+  It is reported as the start gap, so the DM_GAP_MAX_MS check sees only the gaps after segment 0's start window."""
+
+  @staticmethod
+  def _dm_anomalies(s):
+    return [a for a in dh.build_report([s], float("nan"))["anomalies"] if "driver monitoring" in a]
+
+  def test_segment_0_start_gap_is_reported_not_flagged(self, tmp_path):
+    s = _summary(_dm_segment(tmp_path, "vtbhlt08--0123456789", 0, 3.0))
+    self.assertAlmostEqual(s["dm_start_gap_ms"], 400.0, places=1)
+    self.assertAlmostEqual(s["dm_max_gap_ms"], 50.0, places=1)
+    self.assertEqual(s["dm_n"], 392)                              # the rate still counts every frame
+    self.assertEqual(self._dm_anomalies(s), [])
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+      dh.print_terminal(dh.build_report([s], float("nan")))
+    assert "max gap 50 ms start gap 400 ms" in out.getvalue(), out.getvalue()
+
+  def test_the_same_gap_in_a_later_segment_is_flagged(self, tmp_path):
+    s = _summary(_dm_segment(tmp_path, "vtbhlt09--0123456789", 1, 3.0))
+    self.assertAlmostEqual(s["dm_max_gap_ms"], 400.0, places=1)
+    self.assertTrue(np.isnan(s["dm_start_gap_ms"]))               # no segment 0: no start window
+    anomalies = self._dm_anomalies(s)
+    self.assertEqual(len(anomalies), 1, anomalies)
+    assert "driver monitoring gap 400 ms" in anomalies[0], anomalies
+
+  def test_a_segment_0_gap_after_the_start_window_is_flagged(self, tmp_path):
+    s = _summary(_dm_segment(tmp_path, "vtbhlt10--0123456789", 0, 15.0))
+    self.assertAlmostEqual(s["dm_max_gap_ms"], 400.0, places=1)
+    self.assertAlmostEqual(s["dm_start_gap_ms"], 50.0, places=1)
+    assert "driver monitoring gap 400 ms" in "\n".join(self._dm_anomalies(s))
+
+  def test_a_gap_crossing_the_window_edge_is_a_start_gap(self, tmp_path):
+    # starts inside the window (9.8 s), ends after it: still the start-up, so it is the start gap
+    s = _summary(_dm_segment(tmp_path, "vtbhlt11--0123456789", 0, 9.8))
+    self.assertAlmostEqual(s["dm_start_gap_ms"], 400.0, places=1)
+    self.assertAlmostEqual(s["dm_max_gap_ms"], 50.0, places=1)

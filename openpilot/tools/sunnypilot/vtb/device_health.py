@@ -84,7 +84,8 @@ N_CORES = 8                  # cpuUsagePercent entries kept per sample (the SDM8
 MODEL_CORE = 7               # modeld's realtime core
 DM_HZ = 20.0                 # driverStateV2's rate (cereal services)
 DM_HZ_MIN = 18.0             # a route below this rate is an anomaly
-DM_GAP_MAX_MS = 250.0        # ...as is any gap longer than this (5 frames)
+DM_GAP_MAX_MS = 250.0        # ...as is any gap longer than this (5 frames), outside segment 0's start window
+DM_START_WINDOW_S = 10.0     # segment 0's first seconds of driver monitoring: its onroad start-up, reported on its own
 
 # the deviceState series columns we extract + persist (name -> npz dtype)
 _DS_COLS = {
@@ -343,20 +344,28 @@ def _pct(a, q):
 
 
 def _dm_cadence(ok):
-  """(rate Hz, longest gap ms, frames) of driverStateV2 over the rlog segments: gaps are taken within each segment, so a
-  segment that was never pulled is not a gap. NaN when no rlog segment logged two frames."""
+  """(rate Hz, longest gap ms, frames, start gap ms) of driverStateV2 over the rlog segments: gaps are taken within each
+  segment, so a segment that was never pulled is not a gap. The gaps starting in segment 0's first DM_START_WINDOW_S
+  seconds are left out of the longest gap and reported as the start gap: every drive shows one there (about 400 ms,
+  about 3 s in, as driver monitoring comes up onroad), so counting it would flag every route and hide a real mid-drive
+  gap. The rate counts every frame. NaN when no rlog segment logged two frames; the start gap is NaN without segment 0."""
   n = 0
   span = 0.0
-  gap = float("nan")
+  gap = start_gap = float("nan")
   for s in ok:
     t = s["arrays"].get("dm_t")
     if (s.get("ident") or {}).get("qlog") or t is None or len(t) < 2:
       continue
     n += len(t) - 1
     span += float(t[-1] - t[0])
-    g = float(np.diff(t).max()) * 1e3
-    gap = g if not np.isfinite(gap) else max(gap, g)
-  return (n / span if span > 0 else float("nan")), gap, n
+    d = np.diff(t) * 1e3
+    if s.get("seg") == 0:
+      k = int(np.searchsorted(t, t[0] + DM_START_WINDOW_S))  # d[:k] start in the window, d[k:] after it
+      start_gap = float(d[:k].max())
+      d = d[k:]
+    if len(d):
+      gap = float(d.max()) if not np.isfinite(gap) else max(gap, float(d.max()))
+  return (n / span if span > 0 else float("nan")), gap, n, start_gap
 
 
 def _route_date(ok):
@@ -406,7 +415,7 @@ def _route_summary(name, segs):
   drop = cat("model_drop")
   core_arrs = [s["arrays"]["cpu_cores"] for s in ok if len(s["arrays"].get("cpu_cores", ()))]
   cores = np.concatenate(core_arrs) if core_arrs else np.full((0, N_CORES), np.nan, dtype=np.float32)
-  dm_hz, dm_gap, dm_n = _dm_cadence(ok)
+  dm_hz, dm_gap, dm_n, dm_start_gap = _dm_cadence(ok)
 
   # sample period for time-in-state (deviceState ~2Hz); robust to gaps via median dt
   dt = float(np.median(np.diff(t))) if len(t) > 1 else 0.5
@@ -448,7 +457,7 @@ def _route_summary(name, segs):
     "model_drop_p95": _pct(drop, 95), "model_drop_max": _pct(drop, 100),
     "cpu7_p50": _pct(cores[:, MODEL_CORE], 50), "cpu7_p95": _pct(cores[:, MODEL_CORE], 95),
     "cpu_core_p95": [_pct(cores[:, i], 95) for i in range(N_CORES)],
-    "dm_hz": dm_hz, "dm_max_gap_ms": dm_gap, "dm_n": dm_n,
+    "dm_hz": dm_hz, "dm_max_gap_ms": dm_gap, "dm_n": dm_n, "dm_start_gap_ms": dm_start_gap,
     "power_p95_w": _pct(power, 95),
     "intake_p95": _pct(intake, 95) if hw["has_ambient"] else float("nan"),
     "events": events, "crashed": sorted(crashed), "exit_pos": sorted(exit_pos),
@@ -504,7 +513,8 @@ def _least(rows, key):
 def _perf_cell(s):
   """One route's software performance: DM cadence, modeld's core, the big model's share and the model timing."""
   big = s.get("big_share", float("nan"))
-  parts = [f"DM {_fmt(s.get('dm_hz', float('nan')), ' Hz')} max gap {_fmt(s.get('dm_max_gap_ms', float('nan')), ' ms', 0)}",
+  parts = [f"DM {_fmt(s.get('dm_hz', float('nan')), ' Hz')} max gap {_fmt(s.get('dm_max_gap_ms', float('nan')), ' ms', 0)} " +
+           f"start gap {_fmt(s.get('dm_start_gap_ms', float('nan')), ' ms', 0)}",
            f"core {MODEL_CORE} p50/p95 {_fmt(s.get('cpu7_p50', float('nan')), '%', 0)}/{_fmt(s.get('cpu7_p95', float('nan')), '%', 0)}",
            f"big {_fmt(big * 100 if np.isfinite(big) else big, '%', 0)}",
            f"model small p50/p99 {_fmt(s.get('model_small_p50_ms', float('nan')))}/{_fmt(s.get('model_small_p99_ms', float('nan')), ' ms')}"]
