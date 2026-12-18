@@ -119,6 +119,7 @@ class TestOffNeedsSlideToConfirm(TeslaMiciTestCase):
     desc = tesla.SCREEN_BUTTON_DESC
     assert "Off removes only the gesture" in desc
     assert "tilt is set to MADS (in sunnylink)" in desc and "MADS stays toggleable" in desc
+    assert "tilting right is MADS by default" in desc  # params_keys.h: a fresh install's Off forces nothing
     assert "does not restore" in desc
 
   def test_tapping_off_only_opens_a_red_warning_slider(self):
