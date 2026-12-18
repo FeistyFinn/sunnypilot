@@ -13,6 +13,12 @@ changes fall outside that set, so this tool does a direct `LogReader` pass and s
                                             from the raw vehicle-bus CAN) + can (VCLEFT_switchStatus 0x3C2 mux 1)
   5. Panda #6 heartbeat engaged-gating   -> pandaStates.{safetyModel,heartbeatLost,faultStatus,controlsAllowed}
                                             + onroadEvents.{commIssue,controlsMismatch,relayMalfunction}
+     Panda RX checks                     -> onroadEvents.controlsMismatch + pandaStates.safetyRxChecksInvalid: selfdrived
+                                            adds controlsMismatch whenever a panda reports a failed RX check (a checked
+                                            message lagging over 1 s, or failing its checksum/counter: a FULL disable).
+                                            Segment 0's first ONROAD_START_WINDOW_S seconds are the onroad start-up, where
+                                            many drives show it as the checks settle: counted apart as the start
+                                            transient. A later one with the flag set is an RX-check failure, not #6.
 
 Each change gets a one-line verdict. "not exercised" (a feature that never had the conditions to
 fire on this drive) is reported distinctly from "misbehaved" so absence isn't read as breakage.
@@ -22,7 +28,10 @@ activity, rolls included. The removed gas+scroll "gap-adjust" combo read it as a
 personality whenever the driver rolled the set speed with the gas held, so a gapAdjustCruise with no tilt on
 Personality behind it is flagged as that shape coming back. card logs carParamsSP only every 50 s, so a press before
 it (a segment or a partial route) is held until the mapping arrives; one with no click at all behind it is the shape
-under every mapping, and one behind a click with no carParamsSP logged at all is left unjudged.
+under every mapping, and one behind a click with no carParamsSP logged at all is left unjudged. carstate_ext raises one
+gapAdjustCruise per Personality click rise, so each rise explains one press: a second press behind the same rise is a
+double step (e.g. an upstream gap-adjust decode landing on the same tilt) and is flagged too. That is defense in depth
+behind opendbc's test_scroll_tilt_lockstep, which runs the whole Tesla CarState on recorded tilts.
 
 Offline only (reads pulled rlogs on the Mac). Reuses logio.resolve_segments + LogReader, matching
 the conventions of the sibling analyzers (bootstrap block, --routes CLI, per-route text + verdict).
@@ -51,6 +60,7 @@ from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP
 from openpilot.tools.sunnypilot.vtb import logio
 from openpilot.tools.sunnypilot.vtb.mads_events import (SOURCE_ADDRS, SOURCE_TILT, SOURCE_WINDOW_S, SWITCH_ADDR, SWITCH_ON,
                                                        VEHICLE_BUS, LkasSourceAttributor)
+from openpilot.tools.sunnypilot.vtb.vtb_constants import ONROAD_START_WINDOW_S
 
 # --- constants (Tesla coop; derivations from opendbc/opendbc/car/tesla/values.py + coop_steering.py) ---
 DT_LAT_CTRL = 0.02                     # DT_CTRL(0.01) * Tesla STEER_STEP(2)
@@ -101,7 +111,7 @@ class RouteEval:
     self.lkas_src = Counter()           # lkas presses per MADS button (screen / tilt / screen+tilt / unknown)
     self.click_on = [False, False]      # tilt-left / tilt-right ON in the last mux-1 frame
     self.click_rise = [None, None]      # ...and when each last rose
-    self.gap_unexplained = 0            # gapAdjustCruise presses with no tilt on Personality rising just before
+    self.gap_unexplained = 0            # gapAdjustCruise presses no Personality click rise explains (one press per rise)
     self.gap_pending: list[tuple[bool, bool]] = []   # presses behind a click before carParamsSP: which clicks rose
     # engagement
     self.engages = 0
@@ -114,15 +124,28 @@ class RouteEval:
     self.unexpected_silent = 0          # tesla-capable panda in silent/noOutput while onroad+engaged
     self.fault_status = Counter()
     self.fault_while_engaged = Counter()
+    self.rx_invalid = False             # a panda reported safetyRxChecksInvalid in the last pandaStates
     self.control_idx = set()            # pandaStates indices that have shown a non-silent (control) model
     self._ca_prev = {}                  # per-panda-index controlsAllowed, for drop-edge detection
     self.ca_drops_engaged = 0           # controlsAllowed True->False while engaged (surprise disengage)
     # events
-    self.onroad_events = Counter()
+    self.onroad_events = Counter()      # heartbeat/comm events, controlsMismatch less the two set apart below
+    self.mismatch_start = 0             # controlsMismatch in segment 0's first ONROAD_START_WINDOW_S: the start transient
+    self.mismatch_rx = 0                # ...after it, while a panda reported a failed RX check
+    self._in_seg0 = False               # feeding segment 0 (begin_segment)
+    self._seg0_t0 = None                # its first logMonoTime
     self.onroad_events_sp = Counter()
     self.dur_s = 0.0
     self._t0 = None
     self._t1 = None
+
+  def begin_segment(self, seg_no: int | None) -> None:
+    """Called before each segment's messages (None: the index is unknown). Segment 0's first message starts the
+    onroad start window; a route whose segment 0 is not local has none."""
+    self._in_seg0 = seg_no == 0
+
+  def _in_start_window(self, mono: float) -> bool:
+    return self._in_seg0 and self._seg0_t0 is not None and mono - self._seg0_t0 < ONROAD_START_WINDOW_S
 
   def feed(self, m):
     w = m.which()
@@ -130,6 +153,8 @@ class RouteEval:
     if self._t0 is None:
       self._t0 = mono
     self._t1 = mono
+    if self._in_seg0 and self._seg0_t0 is None:
+      self._seg0_t0 = mono
 
     if w == "longitudinalPlanSP":
       self.sccv_seen = True
@@ -191,6 +216,8 @@ class RouteEval:
       self._sds_active_prev = ss.active
 
     elif w == "pandaStates":
+      # selfdrived adds controlsMismatch while ANY panda reports it (selfdrived.py), so any panda counts here too
+      self.rx_invalid = any(p.safetyRxChecksInvalid for p in m.pandaStates)
       for i, p in enumerate(m.pandaStates):
         sm = str(p.safetyModel)
         is_control = sm not in SILENT_MODELS
@@ -215,7 +242,11 @@ class RouteEval:
     elif w == "onroadEvents":
       for e in m.onroadEvents:
         nm = str(e.name)
-        if nm in HEARTBEAT_EVENTS:
+        if nm == "controlsMismatch" and self._in_start_window(mono):
+          self.mismatch_start += 1          # the onroad start-up transient (the RX checks settling), pre-existing
+        elif nm == "controlsMismatch" and self.rx_invalid:
+          self.mismatch_rx += 1             # a panda RX check failed: not the heartbeat
+        elif nm in HEARTBEAT_EVENTS:
           self.onroad_events[nm] += 1
 
     elif w == "onroadEventsSP":
@@ -232,13 +263,22 @@ class RouteEval:
     return any(function == "Personality" and r for function, r in zip(self._tilt_mapping(), rose, strict=True))
 
   def _judge_gap_press(self, mono: float) -> None:
+    """A press is explained by a click on Personality that rose just before it, and each rise explains one press (the
+    rise is used up): carstate_ext raises one gapAdjustCruise per Personality click rise, so a second press behind the
+    same rise is a double step."""
     rose = (self._click_rose(mono, 0), self._click_rose(mono, 1))
     if not any(rose):
       self.gap_unexplained += 1           # no click behind it: the drift shape under every mapping
     elif self.flags is None:
       self.gap_pending.append(rose)       # judged when the car start's carParamsSP arrives (card logs it every 50 s)
-    elif not self._personality_behind(rose):
-      self.gap_unexplained += 1
+      self.click_rise[rose.index(True)] = None
+    else:
+      mapping = self._tilt_mapping()
+      i = next((i for i in range(2) if rose[i] and mapping[i] == "Personality"), None)
+      if i is None:
+        self.gap_unexplained += 1
+      else:
+        self.click_rise[i] = None
 
   def _click_rose(self, mono: float, i: int) -> bool:
     rise = self.click_rise[i]
@@ -355,12 +395,12 @@ class RouteEval:
     src = " ".join(f"{k}={v}" for k, v in sorted(self.lkas_src.items())) or "none"
     unjudged = len(self.gap_pending)      # still held: no carParamsSP was ever logged
     L.append(f"  [tilt]         mapping: left={left} right={right}{'' if self.flags is not None else ' (no carParamsSP)'}; "
-             + f"gapAdjustCruise buttonEvents={gap} (no Personality tilt behind it: {self.gap_unexplained}"
+             + f"gapAdjustCruise buttonEvents={gap} (no Personality tilt behind it, or a second behind one: {self.gap_unexplained}"
              + (f", unjudged: {unjudged}" if unjudged else "") + f"); lkas by source: {src}")
     L.append(f"                 genericToggle (scrollWheelPressed: any wheel roll/tilt/press, context only) frames={self.generic_toggle_frames}")
     if self.gap_unexplained:
-      v_tilt = (f"UNEXPECTED — {self.gap_unexplained} gapAdjustCruise press(es) with no tilt on Personality behind them "
-                + "(the personality-drift shape of the removed gas+scroll combo)")
+      v_tilt = (f"UNEXPECTED — {self.gap_unexplained} gapAdjustCruise press(es) with no tilt on Personality behind them, or "
+                + "more than one per tilt (the personality-drift shape of the removed gas+scroll combo, or a double step)")
     elif self.flags is None:
       v_tilt = f"mapping unknown (no carParamsSP logged): {unjudged} gapAdjustCruise press(es) behind a tilt, {lkas_tilt} lkas from a tilt"
     elif left == "off" and right == "off":
@@ -377,8 +417,11 @@ class RouteEval:
              + f"ctrlAllowed-drops-while-engaged={self.ca_drops_engaged}")
     L.append(f"                 faultStatus (context, hardware flag — NOT a #6 heartbeat signal): {fs}; "
              + f"heartbeat/comm events: {hb_evts}")
+    L.append(f"                 controlsMismatch set apart (not #6): start transient (segment 0's first {ONROAD_START_WINDOW_S:.0f} s)="
+             + f"{self.mismatch_start}; panda RX check failed (safetyRxChecksInvalid)={self.mismatch_rx}")
     # The #6 change gates the SILENT-mode timeout on heartbeat_engaged. Its regression signals are a
-    # heartbeat loss, an UNEXPECTED SILENT drop, or the resulting commIssue/controlsMismatch/relay events.
+    # heartbeat loss, an UNEXPECTED SILENT drop, or the resulting commIssue/controlsMismatch/relay events. A
+    # controlsMismatch from the start transient or a failed RX check is not one (counted apart, its own verdict).
     # faultStatus=faultTemp is a persistent pre-existing panda flag (present on pre-#6 baseline drives too),
     # so it is reported as context but does NOT count as a #6 regression; only faultPerm would.
     regression = (self.hb_lost or self.unexpected_silent
@@ -396,6 +439,20 @@ class RouteEval:
               ])))
     else:
       v_hb = "OK — no heartbeatLost / unexpected SILENT / commIssue / controlsMismatch (faultTemp is pre-existing, not #6)"
+      if self.mismatch_start or self.mismatch_rx:
+        v_hb += "; the start-transient / RX-check controlsMismatch are not #6 (see panda RX checks)"
+
+    # panda RX checks: a failed one is a FULL disable (exit_controls), whichever message it was
+    if self.mismatch_rx:
+      v_rx = (f"CHECK — {self.mismatch_rx} controlsMismatch message(s) after the start window while a panda reported a "
+              + "failed RX check (safetyRxChecksInvalid: a checked message lagged over 1 s or failed its checksum/counter "
+              + "-- 0x3C2 while a tilt is on MADS, 0x118, or another in the Tesla RX table), a FULL disable: find the "
+              + "culprit in the raw CAN before changing any mapping")
+    elif self.mismatch_start:
+      v_rx = (f"OK — only the start transient: {self.mismatch_start} controlsMismatch message(s) in segment 0's first "
+              + f"{ONROAD_START_WINDOW_S:.0f} s (the RX checks settling at onroad start-up, pre-existing)")
+    else:
+      v_rx = "OK — no controlsMismatch from a panda RX check"
 
     L.append("  VERDICTS:")
     L.append(f"    SCC-V curve braking : {v_sccv}")
@@ -403,6 +460,7 @@ class RouteEval:
     L.append(f"    ACC-cancel fix      : {v_cancel}")
     L.append(f"    scroll-wheel tilts  : {v_tilt}")
     L.append(f"    panda #6 heartbeat  : {v_hb}")
+    L.append(f"    panda RX checks     : {v_rx}")
     return "\n".join(L)
 
 
@@ -413,6 +471,11 @@ def eval_route(route, device=None):
     return f"### {route}\n  no rlog.zst local -> run /vtb-pull first"
   ev = RouteEval()
   for seg in segs:
+    try:
+      seg_no = logio._seg_idx(seg)
+    except (IndexError, ValueError):
+      seg_no = None                       # an explicit rlog path outside a <route>--<n> directory: no start window
+    ev.begin_segment(seg_no)
     for m in LogReader([seg], sort_by_time=True):
       ev.feed(m)
   try:
