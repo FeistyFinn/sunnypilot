@@ -13,7 +13,7 @@ from openpilot.selfdrive.selfdrived.events import Events
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
 from openpilot.sunnypilot.mads.helpers import MadsSteeringModeOnBrake, read_steering_mode_param, set_car_specific_params
 from openpilot.sunnypilot.mads.mads import ModularAssistiveDrivingSystem
-from opendbc.sunnypilot.car.tesla.values import MadsScreenButtonType, TeslaFlagsSP
+from opendbc.sunnypilot.car.tesla.values import MadsScreenButtonType, ScrollTiltFunction, TeslaFlagsSP
 from openpilot.common.test import OpenpilotTestCase
 
 State = custom.ModularAssistiveDrivingSystem.ModularAssistiveDrivingSystemState
@@ -270,6 +270,31 @@ class TestBrandSteeringModeRestrictions(OpenpilotTestCase):
                                        "MadsSteeringMode": MadsSteeringModeOnBrake.REMAIN_ACTIVE})
     assert read_steering_mode_param(CP, CP_SP, params) == MadsSteeringModeOnBrake.DISENGAGE
 
+  @parameterized.expand([TeslaFlagsSP.TILT_LEFT_MADS, TeslaFlagsSP.TILT_RIGHT_MADS], names=["tilt_flag"])
+  def test_tesla_screen_button_off_with_a_tilt_on_mads_uses_param(self, mocker, tilt_flag):
+    """A right scroll-wheel tilt the car start mapped to MADS is a MADS button of its own, so screen Off is no longer
+    limited. Decided from the effective CP_SP flags: the tilt params are absent from this mock, so reading one raises."""
+    CP = structs.CarParams()
+    CP.brand = "tesla"
+    CP_SP = structs.CarParamsSP()
+    CP_SP.flags = TeslaFlagsSP.HAS_VEHICLE_BUS | tilt_flag
+    params = make_params_mock(mocker, {"TeslaMadsScreenButton": MadsScreenButtonType.OFF,
+                                       "MadsSteeringMode": MadsSteeringModeOnBrake.REMAIN_ACTIVE})
+    assert read_steering_mode_param(CP, CP_SP, params) == MadsSteeringModeOnBrake.REMAIN_ACTIVE
+
+  def test_tesla_tilt_param_without_the_flag_stays_limited(self, mocker):
+    """A tilt param on MADS that the car start did not map (no VCLEFT_switchStatus, so no TILT_*_MADS flag) gives the
+    car no MADS button, so screen Off stays limited."""
+    CP = structs.CarParams()
+    CP.brand = "tesla"
+    CP_SP = structs.CarParamsSP()
+    CP_SP.flags = TeslaFlagsSP.HAS_VEHICLE_BUS | TeslaFlagsSP.TILT_LEFT_PERSONALITY
+    params = make_params_mock(mocker, {"TeslaMadsScreenButton": MadsScreenButtonType.OFF,
+                                       "TeslaRightScrollTiltLeft": ScrollTiltFunction.MADS,
+                                       "TeslaRightScrollTiltRight": ScrollTiltFunction.MADS,
+                                       "MadsSteeringMode": MadsSteeringModeOnBrake.REMAIN_ACTIVE})
+    assert read_steering_mode_param(CP, CP_SP, params) == MadsSteeringModeOnBrake.DISENGAGE
+
   @parameterized.expand(["hyundai", "toyota", "honda", "gm"], names=["brand"])
   def test_other_brands_use_param(self, mocker, brand):
     CP = structs.CarParams()
@@ -283,8 +308,9 @@ class TestBrandSteeringModeRestrictions(OpenpilotTestCase):
 class TestScreenButtonOffPersistsLimitedDefaults(OpenpilotTestCase):
   """set_car_specific_params is the destructive half of the limited-brand treatment: it PERSISTS
   MadsSteeringMode=DISENGAGE and UEM=on. For a vehicle-bus Tesla that now hinges on the screen-button
-  selection, and the writes are not undone by switching back to a finger count -- which is exactly what
-  the picker's description warns about. These tests pin that accepted behavior in both directions.
+  selection (and on whether the car start mapped a right scroll-wheel tilt to MADS), and the writes are not
+  undone by switching back to a finger count -- which is exactly what the picker's description warns about.
+  These tests pin that accepted behavior in both directions.
   """
 
   @staticmethod
@@ -302,6 +328,15 @@ class TestScreenButtonOffPersistsLimitedDefaults(OpenpilotTestCase):
     set_car_specific_params(CP, CP_SP, params)
     params.put.assert_any_call("MadsSteeringMode", 2, block=True)
     params.put_bool.assert_any_call("MadsUnifiedEngagementMode", True, block=True)
+
+  def test_off_with_a_tilt_on_mads_does_not_force_the_limited_defaults(self, mocker):
+    CP, CP_SP = self._tesla_with_vehicle_bus()
+    CP_SP.flags |= TeslaFlagsSP.TILT_RIGHT_MADS
+    params = make_params_mock(mocker, {"TeslaMadsScreenButton": MadsScreenButtonType.OFF,
+                                       "MadsSteeringMode": MadsSteeringModeOnBrake.REMAIN_ACTIVE})
+    set_car_specific_params(CP, CP_SP, params)
+    params.put.assert_not_called()
+    params.put_bool.assert_not_called()
 
   def test_finger_count_does_not_force_the_limited_defaults(self, mocker):
     CP, CP_SP = self._tesla_with_vehicle_bus()

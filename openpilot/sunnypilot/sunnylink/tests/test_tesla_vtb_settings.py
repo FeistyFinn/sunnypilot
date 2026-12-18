@@ -12,13 +12,21 @@ reword away a safety note.
 from typing import Any
 
 from opendbc.sunnypilot.car.tesla.coop_steering import STEER_INERTIA_J, STEER_INERTIA_J_MAX
-from opendbc.sunnypilot.car.tesla.values import MadsScreenButtonType
+from opendbc.sunnypilot.car.interfaces import TESLA_SCROLL_TILT_CLICKS
+from opendbc.sunnypilot.car.tesla.values import MadsScreenButtonType, ScrollTiltFunction
 from openpilot.common.params import Params, ParamKeyType
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.sunnypilot.sunnylink.tools.generate_settings_schema import generate_schema
 
 # Read once per drive, at car start (CarParamsSP flags / panda safetyParam). See test_remote_write_safety.py.
-INIT_TIME_KEYS = ("TeslaCoopSteering", "TeslaCoopSteeringInertiaJ", "TeslaMadsScreenButton")
+INIT_TIME_KEYS = ("TeslaCoopSteering", "TeslaCoopSteeringInertiaJ", "TeslaMadsScreenButton", "TeslaRightScrollTiltLeft",
+                  "TeslaRightScrollTiltRight")
+TILT_KEYS = ("TeslaRightScrollTiltLeft", "TeslaRightScrollTiltRight")
+# Shown where the car start can detect the vehicle bus, or ahead of it with a manual fingerprint
+VEHICLE_BUS_OR_MANUAL_FINGERPRINT = [{"type": "any", "conditions": [
+  {"type": "capability", "field": "tesla_has_vehicle_bus", "equals": True},
+  {"type": "capability", "field": "manual_fingerprint", "equals": True},
+]}]
 
 WIDGET_PARAM_TYPE = {
   "toggle": ParamKeyType.BOOL,
@@ -50,7 +58,7 @@ def _panel_item(schema: dict[str, Any], panel_id: str, key: str) -> tuple[dict[s
 class TestTeslaVtbSettings(OpenpilotTestCase):
   def test_tesla_section_exposes_every_vtb_param(self, schema):
     keys = set(_tesla_items(schema))
-    assert {"TeslaCoopSteering", "TeslaCoopSteeringInertiaJ", "TeslaMadsScreenButton", "TeslaVtbHud"} <= keys
+    assert {"TeslaCoopSteering", "TeslaCoopSteeringInertiaJ", "TeslaMadsScreenButton", "TeslaVtbHud", *TILT_KEYS} <= keys
 
   def test_widget_matches_param_type(self, schema):
     """A toggle writes a bool and a multiple_button an int; a mismatch makes saveParams store a value of the
@@ -89,16 +97,49 @@ class TestTeslaVtbSettings(OpenpilotTestCase):
     assert "4- and 5-finger" in desc
     assert "Disengage" in desc and "Unified Engagement Mode" in desc
     assert "does not restore" in desc
+    # Off forces those only when no scroll-wheel tilt is a MADS button either (helpers.is_mads_limited)
+    assert "tilt is set to MADS" in desc and "stays toggleable" in desc
 
-  def test_screen_button_needs_vehicle_bus_or_manual_fingerprint(self, schema):
+  def test_screen_button_and_tilts_need_vehicle_bus_or_manual_fingerprint(self, schema):
     """Shown when the car start detected the vehicle bus OR a manual fingerprint is selected (the fallback when a Tesla
-    update breaks FW fingerprinting). openpilot/sunnypilot/mads/tests/test_screen_button_visibility_parity.py locks the
-    semantics against the Python predicate the device panels use; this pins the compiled shape."""
-    visibility = _tesla_items(schema)["TeslaMadsScreenButton"].get("visibility") or []
-    assert visibility == [{"type": "any", "conditions": [
-      {"type": "capability", "field": "tesla_has_vehicle_bus", "equals": True},
-      {"type": "capability", "field": "manual_fingerprint", "equals": True},
-    ]}]
+    update breaks FW fingerprinting). The tilt pickers share the screen-button picker's rule: the tilt is read from the
+    vehicle bus too. openpilot/sunnypilot/mads/tests/test_screen_button_visibility_parity.py locks the semantics against
+    the Python predicate the device panels use; this pins the compiled shape."""
+    items = _tesla_items(schema)
+    for key in ("TeslaMadsScreenButton", *TILT_KEYS):
+      assert (items[key].get("visibility") or []) == VEHICLE_BUS_OR_MANUAL_FINGERPRINT, key
+
+  def test_tilt_options_are_enum_ordinals(self, schema):
+    """The stored value is a ScrollTiltFunction ORDINAL, the int opendbc _initialize_tesla_scroll_tilt reads."""
+    items = _tesla_items(schema)
+    for key in TILT_KEYS:
+      assert items[key]["widget"] == "multiple_button", key
+      assert [(o["value"], o["label"]) for o in items[key]["options"]] == [
+        (ScrollTiltFunction.OFF, "Off"),
+        (ScrollTiltFunction.PERSONALITY, "Driving Personality"),
+        (ScrollTiltFunction.MADS, "MADS"),
+      ], key
+
+  def test_tilt_defaults_match_opendbc(self):
+    """params_keys.h holds the defaults a fresh install reads (left Personality, right MADS); opendbc falls back to its own
+    when a key is missing from the params list. The two must agree, and each must be an offered option."""
+    params = Params()
+    defaults = {param: default for param, default, *_ in TESLA_SCROLL_TILT_CLICKS}
+    assert set(defaults) == set(TILT_KEYS)
+    assert defaults == {"TeslaRightScrollTiltLeft": ScrollTiltFunction.PERSONALITY, "TeslaRightScrollTiltRight": ScrollTiltFunction.MADS}
+    for key in TILT_KEYS:
+      assert params.get_default_value(key) == defaults[key], key
+
+  def test_tilt_descriptions_explain_each_function(self, schema):
+    """Personality only acts under openpilot longitudinal (selfdrived steps it on a gapAdjustCruise release only then),
+    MADS is a second MADS button next to the screen gesture, and the tilt is read from the vehicle bus."""
+    items = _tesla_items(schema)
+    for key, side in zip(TILT_KEYS, ("left", "right"), strict=True):
+      desc = items[key]["description"]
+      assert f"to the {side}" in desc, key
+      assert "driving personality" in desc and "openpilot longitudinal" in desc, key
+      assert "toggles MADS" in desc and "screen gesture" in desc, key
+      assert "vehicle bus" in desc, key
 
   def test_inertia_j_range_is_used_verbatim(self, schema):
     """Every offered J must reach the shadow feed-forward unchanged: coop_steering clips J to

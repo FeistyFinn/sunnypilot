@@ -7,15 +7,17 @@ See the LICENSE.md file in the root directory for more details.
 Remote-write safety for the Tesla params that are keyed ONCE per drive.
 
 sunnylinkd.saveParams writes any key outside BLOCKED_PARAMS at any time. The sunnylink page grays out
-TeslaCoopSteering / TeslaCoopSteeringInertiaJ / TeslaMadsScreenButton while driving, but that gate lives in the
-web frontend only, so the device itself must make a mid-drive write harmless. It does so by reading these keys
-only at car start:
+TeslaCoopSteering / TeslaCoopSteeringInertiaJ / TeslaMadsScreenButton / TeslaRightScrollTiltLeft /
+TeslaRightScrollTiltRight while driving, but that gate lives in the web frontend only, so the device itself must make
+a mid-drive write harmless. It does so by reading these keys only at car start:
 
   card Car.__init__ -> initialize_params -> opendbc setup_interfaces -> CarParamsSP.flags (carstate_ext's
-  finger count, the coop controller) + CarParamsSP.safetyParam (the panda's finger count); pandad reads
-  CarParamsSP once per onroad transition. selfdrived's MADS reads the screen-button state once, in __init__.
+  finger count and per-click tilt functions, the coop controller) + CarParamsSP.safetyParam (the panda's finger
+  count and tilt MADS bits); pandad reads CarParamsSP once per onroad transition. selfdrived's MADS reads the
+  screen-button state once, in __init__, and takes the tilt from that CarParamsSP's flags, never the params.
 
-Both halves of the MADS screen-button match therefore re-key together at the next offroad->onroad transition.
+Both halves of each MADS button (the screen gesture and the tilt clicks) therefore re-key together at the next
+offroad->onroad transition.
 A live reader on only one side is exactly the openpilot/panda finger-count desync behind the historical MADS
 "TAKE CONTROL" storms (controlsMismatchLateral), so the tests below fail if one appears:
 
@@ -60,7 +62,7 @@ from opendbc.car.tesla.interface import CarInterface
 from opendbc.car.tesla.values import CAR
 from opendbc.safety import ALTERNATIVE_EXPERIENCE
 from opendbc.sunnypilot.car.interfaces import setup_interfaces as opendbc_setup_interfaces
-from opendbc.sunnypilot.car.tesla.values import MadsScreenButtonType, TeslaFlagsSP, TeslaSafetyFlagsSP
+from opendbc.sunnypilot.car.tesla.values import MadsScreenButtonType, ScrollTiltFunction, TeslaFlagsSP, TeslaSafetyFlagsSP
 from openpilot.cereal import custom
 from openpilot.common.parameterized import parameterized
 from openpilot.common.params import Params, ParamKeyFlag, ParamKeyType
@@ -76,7 +78,8 @@ from openpilot.sunnypilot.sunnylink.athena import sunnylinkd
 from openpilot.sunnypilot.sunnylink.backups.manager import BackupManagerSP
 from openpilot.system.manager.process_config import managed_processes
 
-INIT_TIME_KEYS = frozenset({"TeslaCoopSteering", "TeslaCoopSteeringInertiaJ", "TeslaMadsScreenButton"})
+INIT_TIME_KEYS = frozenset({"TeslaCoopSteering", "TeslaCoopSteeringInertiaJ", "TeslaMadsScreenButton", "TeslaRightScrollTiltLeft",
+                            "TeslaRightScrollTiltRight"})
 
 # Functions that run once per process / per drive: car start (card's Car.__init__, selfdrived's MADS __init__),
 # a one-shot context entry (opendbc's PandaRunner), and manager_init (params migration, before any onroad).
@@ -102,6 +105,11 @@ PANDA_FINGER_BITS = {
   TeslaSafetyFlagsSP.MADS_SCREEN_BUTTON_4_FINGER: 4,
   TeslaSafetyFlagsSP.MADS_SCREEN_BUTTON_5_FINGER: 5,
 }
+PANDA_TILT_BITS = {
+  TeslaSafetyFlagsSP.MADS_TILT_LEFT: "left",
+  TeslaSafetyFlagsSP.MADS_TILT_RIGHT: "right",
+}
+OFF, PERSONALITY, MADS = ScrollTiltFunction.OFF, ScrollTiltFunction.PERSONALITY, ScrollTiltFunction.MADS
 
 
 def _b64(value) -> str:
@@ -123,16 +131,30 @@ def _control_path_python():
   yield from _source_files(OPENDBC_DIR, "opendbc", (".py",))
 
 
+# What a module-level constant may hold for its keys to count as read where the constant is read: data only. A call
+# (or anything that runs code) in the value reads at import time, so its keys keep the module-level verdict.
+_CODE_NODES = (ast.Call, ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp, ast.Await, ast.Yield,
+               ast.YieldFrom, ast.NamedExpr)
+
+
+def _is_data(node: ast.AST) -> bool:
+  return not any(isinstance(n, _CODE_NODES) for n in ast.walk(node))
+
+
 class _KeyAndCallIndex(ast.NodeVisitor):
-  """Per module: where each key literal appears (innermost def; lambdas are transparent) and every call site
-  (callee by name, through `from m import f as g` aliases)."""
+  """Per module: where each key literal appears (innermost def; lambdas are transparent), every call site (callee by
+  name, through `from m import f as g` aliases), and every load of a name. A key inside a module-level data constant
+  (`CLICKS = (("Key", ...),)`) is recorded against the constant, whose loads then locate the readers."""
 
   def __init__(self, rel: str):
     self.rel = rel
     self.scope: list[str] = []
     self.aliases: dict[str, str] = {}
+    self.constant: str | None = None  # the module-level data constant whose value is being visited
     self.key_sites: list[tuple[str, str, int]] = []  # (function, key, line)
+    self.constant_key_sites: list[tuple[str, str, int]] = []  # (constant, key, line)
     self.calls: list[tuple[str, str, int]] = []  # (callee, caller function, line)
+    self.loads: list[tuple[str, str, int]] = []  # (name, function, line)
 
   def _where(self) -> str:
     return self.scope[-1] if self.scope else "<module>"
@@ -150,9 +172,33 @@ class _KeyAndCallIndex(ast.NodeVisitor):
   visit_FunctionDef = _visit_def
   visit_AsyncFunctionDef = _visit_def
 
+  def _visit_assign(self, node: ast.Assign | ast.AnnAssign):
+    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+    if self.scope or len(targets) != 1 or not isinstance(targets[0], ast.Name) or node.value is None or not _is_data(node.value):
+      self.generic_visit(node)
+      return
+    self.constant = targets[0].id
+    self.generic_visit(node)
+    self.constant = None
+
+  visit_Assign = _visit_assign
+  visit_AnnAssign = _visit_assign
+
   def visit_Constant(self, node: ast.Constant):
     if isinstance(node.value, str) and node.value in INIT_TIME_KEYS:
-      self.key_sites.append((self._where(), node.value, node.lineno))
+      if self.constant is not None:
+        self.constant_key_sites.append((self.constant, node.value, node.lineno))
+      else:
+        self.key_sites.append((self._where(), node.value, node.lineno))
+
+  def visit_Name(self, node: ast.Name):
+    if isinstance(node.ctx, ast.Load):
+      self.loads.append((self.aliases.get(node.id, node.id), self._where(), node.lineno))
+
+  def visit_Attribute(self, node: ast.Attribute):
+    if isinstance(node.ctx, ast.Load):
+      self.loads.append((node.attr, self._where(), node.lineno))
+    self.generic_visit(node)
 
   def visit_Call(self, node: ast.Call):
     func = node.func
@@ -168,13 +214,23 @@ class _KeyAndCallIndex(ast.NodeVisitor):
 
 def _index_control_path():
   key_sites: list[tuple[str, str, str, int]] = []  # (file, function, key, line)
+  constant_key_sites: list[tuple[str, str, str, int]] = []  # (file, constant, key, line)
   callers: dict[str, list[tuple[str, str, int]]] = {}  # callee -> [(file, caller function, line)]
+  loads: dict[str, list[tuple[str, str, int]]] = {}  # name -> [(file, function, line)]
   for rel, path in _control_path_python():
     index = _KeyAndCallIndex(rel)
     index.visit(ast.parse(path.read_text(encoding="utf-8"), filename=str(path)))
     key_sites += [(rel, fn, key, line) for fn, key, line in index.key_sites]
+    constant_key_sites += [(rel, constant, key, line) for constant, key, line in index.constant_key_sites]
     for callee, caller, line in index.calls:
       callers.setdefault(callee, []).append((rel, caller, line))
+    for name, fn, line in index.loads:
+      loads.setdefault(name, []).append((rel, fn, line))
+  # A key in a module-level data constant is read wherever the constant is loaded, matched by name like the calls (an
+  # over-approximation, so stricter). A constant nobody loads keeps the module-level verdict: its reader is invisible.
+  for rel, constant, key, line in constant_key_sites:
+    readers = loads.get(constant, [])
+    key_sites += [(reader_rel, fn, key, reader_line) for reader_rel, fn, reader_line in readers] or [(rel, "<module>", key, line)]
   return key_sites, callers
 
 
@@ -208,10 +264,12 @@ def _live_paths(func: str, callers: dict[str, list[tuple[str, str, int]]], memo:
   return memo[func]
 
 
-def _car_start(params: Params):
+def _car_start(params: Params, switch_status: bool = True):
   """card's Car.__init__ init chain for a vehicle-bus Model 3, minus CAN fingerprinting (get_car's body)."""
   fingerprint = gen_empty_fingerprint()
   fingerprint[1][0x3DF] = 8  # UI_status2 on the vehicle bus -> HAS_VEHICLE_BUS (the screen-button gesture exists)
+  if switch_status:
+    fingerprint[1][0x3C2] = 8  # VCLEFT_switchStatus -> HAS_SWC_STATUS (the right scroll-wheel tilt can be mapped)
   CP = CarInterface.get_params(CAR.TESLA_MODEL_3, fingerprint, [], False, False, docs=False)
   CP_SP = CarInterface.get_params_sp(CP, CAR.TESLA_MODEL_3, fingerprint, [], False, False, docs=False)
   opendbc_setup_interfaces(CarInterface, CP, CP_SP, initialize_params(params))
@@ -240,6 +298,16 @@ def _panda_fingers(params: Params) -> int:
   return matched[0] if matched else 0
 
 
+def _panda_tilt_mads(params: Params) -> set[str]:
+  """The tilt clicks pandad hands the panda as MADS buttons: decoded from the safetyParam of the stored CarParamsSP."""
+  safety_param = messaging.log_from_bytes(params.get("CarParamsSP"), custom.CarParamsSP).safetyParam
+  return {click for bit, click in PANDA_TILT_BITS.items() if safety_param & bit}
+
+
+def _carstate_tilt(CS) -> dict[str, int]:
+  return {"left": CS.tilt_left_function, "right": CS.tilt_right_function}
+
+
 def _gesture_fires(CS, touch_points: int) -> bool:
   CS.mads_gesture_button_events(0)  # all fingers lifted re-arms the gesture
   return bool(CS.mads_gesture_button_events(touch_points))
@@ -248,6 +316,7 @@ def _gesture_fires(CS, touch_points: int) -> bool:
 def _snapshot(CI, params: Params, mads: ModularAssistiveDrivingSystem) -> dict:
   return {
     "carstate_ext_fingers": CI.CS.mads_screen_button_fingers,
+    "carstate_ext_tilt": _carstate_tilt(CI.CS),
     "cp_sp_flags": int(CI.CP_SP.flags),
     "cp_sp_safety_param": int(CI.CP_SP.safetyParam),
     "inertia_j": CI.CP_SP.teslaCoopSteeringInertiaJ,
@@ -352,6 +421,17 @@ class TestInitTimeReaders(OpenpilotTestCase):
               "sunnylink write would then change it on one side only (openpilot vs panda finger-count desync):")
     assert not violations, "\n  ".join([header, *violations])
 
+  def test_a_key_in_a_module_constant_is_read_where_the_constant_is_loaded(self):
+    """opendbc keeps the tilt keys in a module-level table (TESLA_SCROLL_TILT_CLICKS) that the car-start reader loops
+    over, so the walk follows a data constant to its loads. A value that runs code reads at import: still flagged."""
+    index = _KeyAndCallIndex("m.py")
+    index.visit(ast.parse('CLICKS = (("TeslaRightScrollTiltLeft", A.B),)\n' +
+                          'LIVE: int = read("TeslaRightScrollTiltRight")\n' +
+                          'def init():\n  for key, _ in mod.CLICKS:\n    pass\n'))
+    assert index.constant_key_sites == [("CLICKS", "TeslaRightScrollTiltLeft", 1)]
+    assert index.key_sites == [("<module>", "TeslaRightScrollTiltRight", 2)]
+    assert ("CLICKS", "init", 4) in index.loads
+
   def test_opendbc_cannot_read_params(self):
     """opendbc gets these values only as the params list handed to get_car(); it must never import Params."""
     offenders = []
@@ -379,24 +459,31 @@ class TestInitTimeReaders(OpenpilotTestCase):
     assert not offenders, offenders
 
 
+def _put_tilt(params: Params, tilt: tuple[int, int]) -> None:
+  params.put("TeslaRightScrollTiltLeft", tilt[0], block=True)
+  params.put("TeslaRightScrollTiltRight", tilt[1], block=True)
+
+
 class TestMidDriveRemoteWrite(OpenpilotTestCase):
   @parameterized.expand([
-    (MadsScreenButtonType.FIVE_FINGER, True, MadsScreenButtonType.OFF, False),
-    (MadsScreenButtonType.OFF, False, MadsScreenButtonType.THREE_FINGER, True),
-    (MadsScreenButtonType.THREE_FINGER, True, MadsScreenButtonType.FIVE_FINGER, True),
-  ], names=["button_before", "coop_before", "button_after", "coop_after"])
-  def test_write_waits_for_next_onroad_cycle(self, monkeypatch, button_before, coop_before, button_after, coop_after):
+    (MadsScreenButtonType.FIVE_FINGER, True, (PERSONALITY, MADS), MadsScreenButtonType.OFF, False, (MADS, OFF)),
+    (MadsScreenButtonType.OFF, False, (OFF, OFF), MadsScreenButtonType.THREE_FINGER, True, (PERSONALITY, MADS)),
+    (MadsScreenButtonType.THREE_FINGER, True, (MADS, MADS), MadsScreenButtonType.FIVE_FINGER, True, (PERSONALITY, PERSONALITY)),
+  ], names=["button_before", "coop_before", "tilt_before", "button_after", "coop_after", "tilt_after"])
+  def test_write_waits_for_next_onroad_cycle(self, monkeypatch, button_before, coop_before, tilt_before, button_after, coop_after,
+                                             tilt_after):
     params = Params()
     monkeypatch.setattr(sunnylinkd, "params", params)
     params.put_bool("Mads", True, block=True)
     params.put("TeslaMadsScreenButton", button_before, block=True)
     params.put_bool("TeslaCoopSteering", coop_before, block=True)
     params.put("TeslaCoopSteeringInertiaJ", 0.1, block=True)
+    _put_tilt(params, tilt_before)
 
     # drive 1 starts: card, then selfdrived
     CI = _car_start(params)
     mads = _selfdrived_mads(params, CI.CP)
-    self._assert_in_lockstep(CI, params, mads, button_before, coop_before)
+    self._assert_in_lockstep(CI, params, mads, button_before, coop_before, tilt_before)
     before = _snapshot(CI, params, mads)
     fires_before = {n: _gesture_fires(CI.CS, n) for n in (3, 4, 5)}
 
@@ -405,31 +492,37 @@ class TestMidDriveRemoteWrite(OpenpilotTestCase):
       "TeslaMadsScreenButton": _b64(button_after),
       "TeslaCoopSteering": _b64(int(coop_after)),
       "TeslaCoopSteeringInertiaJ": _b64(0.05),
+      "TeslaRightScrollTiltLeft": _b64(tilt_after[0]),
+      "TeslaRightScrollTiltRight": _b64(tilt_after[1]),
     })
     assert params.get("TeslaMadsScreenButton") == button_after
     assert params.get_bool("TeslaCoopSteering") == coop_after
     assert params.get("TeslaCoopSteeringInertiaJ") == 0.05
+    assert (params.get("TeslaRightScrollTiltLeft"), params.get("TeslaRightScrollTiltRight")) == tilt_after
 
     # selfdrived's periodic refresher runs mid-drive; nothing may pick the new values up
     mads.read_params()
     assert _snapshot(CI, params, mads) == before
     assert {n: _gesture_fires(CI.CS, n) for n in (3, 4, 5)} == fires_before
     assert _panda_fingers(params) == FINGERS[button_before]
+    assert _panda_tilt_mads(params) == {click for click, function in zip(("left", "right"), tilt_before, strict=True) if function == MADS}
 
     # drive 2 (the next offroad->onroad transition): both halves re-key together
     CI = _car_start(params)
     mads = _selfdrived_mads(params, CI.CP)
-    self._assert_in_lockstep(CI, params, mads, button_after, coop_after)
+    self._assert_in_lockstep(CI, params, mads, button_after, coop_after, tilt_after)
     assert CI.CP_SP.teslaCoopSteeringInertiaJ == (0.05 if coop_after else 0.0)
 
   def test_off_persists_limited_mads_settings(self):
-    """What the TeslaMadsScreenButton description promises: Off forces Disengage-on-brake + UEM on at the next
-    drive, and a finger count chosen afterwards does not restore the earlier choice."""
+    """What the TeslaMadsScreenButton description promises: Off, with no right scroll-wheel tilt on MADS either,
+    forces Disengage-on-brake + UEM on at the next drive, and a finger count chosen afterwards does not restore the
+    earlier choice."""
     params = Params()
     params.put_bool("Mads", True, block=True)
     params.put("MadsSteeringMode", MadsSteeringModeOnBrake.REMAIN_ACTIVE, block=True)
     params.put_bool("MadsUnifiedEngagementMode", False, block=True)
     params.put("TeslaMadsScreenButton", MadsScreenButtonType.OFF, block=True)
+    _put_tilt(params, (PERSONALITY, OFF))
     _car_start(params)
     params.put("TeslaMadsScreenButton", MadsScreenButtonType.FIVE_FINGER, block=True)
     CI = _car_start(params)
@@ -437,7 +530,36 @@ class TestMidDriveRemoteWrite(OpenpilotTestCase):
     assert params.get_bool("MadsUnifiedEngagementMode")
     assert _selfdrived_mads(params, CI.CP).steering_mode_on_brake == MadsSteeringModeOnBrake.DISENGAGE
 
-  def _assert_in_lockstep(self, CI, params: Params, mads: ModularAssistiveDrivingSystem, button: int, coop: bool):
+  def test_off_with_a_tilt_on_mads_forces_nothing(self):
+    """The default tilt-right = MADS keeps MADS toggleable, so screen Off alone no longer forces the limited settings."""
+    params = Params()
+    params.put_bool("Mads", True, block=True)
+    params.put("MadsSteeringMode", MadsSteeringModeOnBrake.REMAIN_ACTIVE, block=True)
+    params.put_bool("MadsUnifiedEngagementMode", False, block=True)
+    params.put("TeslaMadsScreenButton", MadsScreenButtonType.OFF, block=True)
+    CI = _car_start(params)  # the tilt params at their defaults: left Personality, right MADS
+    assert _panda_tilt_mads(params) == {"right"}
+    assert params.get("MadsSteeringMode") == MadsSteeringModeOnBrake.REMAIN_ACTIVE
+    assert not params.get_bool("MadsUnifiedEngagementMode")
+    assert _selfdrived_mads(params, CI.CP).steering_mode_on_brake == MadsSteeringModeOnBrake.REMAIN_ACTIVE
+
+  def test_a_tilt_the_car_cannot_read_still_forces_the_limit(self):
+    """Without VCLEFT_switchStatus in the fingerprint the car start maps no tilt at all (the panda would otherwise wait
+    for a message that never comes), so a tilt param on MADS is no MADS button there: screen Off is limited again."""
+    params = Params()
+    params.put_bool("Mads", True, block=True)
+    params.put("MadsSteeringMode", MadsSteeringModeOnBrake.REMAIN_ACTIVE, block=True)
+    params.put("TeslaMadsScreenButton", MadsScreenButtonType.OFF, block=True)
+    _put_tilt(params, (MADS, MADS))
+    CI = _car_start(params, switch_status=False)
+    assert _panda_tilt_mads(params) == set()
+    assert _carstate_tilt(CI.CS) == {"left": OFF, "right": OFF}
+    assert params.get("MadsSteeringMode") == MadsSteeringModeOnBrake.DISENGAGE
+    assert params.get_bool("MadsUnifiedEngagementMode")
+    assert _selfdrived_mads(params, CI.CP).steering_mode_on_brake == MadsSteeringModeOnBrake.DISENGAGE
+
+  def _assert_in_lockstep(self, CI, params: Params, mads: ModularAssistiveDrivingSystem, button: int, coop: bool,
+                          tilt: tuple[int, int]):
     fingers = FINGERS[button]
     # the MADS screen button: carstate_ext and the panda decode the same count
     assert CI.CS.mads_screen_button_fingers == fingers
@@ -445,6 +567,10 @@ class TestMidDriveRemoteWrite(OpenpilotTestCase):
     assert _gesture_fires(CI.CS, fingers) if fingers else not _gesture_fires(CI.CS, 5)
     if fingers > 3:
       assert not _gesture_fires(CI.CS, fingers - 1), "the count is a floor: fewer fingers must not fire"
+    # the right scroll-wheel tilt: carstate_ext's per-click function and the panda's MADS clicks, from one CarParamsSP
+    functions = dict(zip(("left", "right"), tilt, strict=True))
+    assert _carstate_tilt(CI.CS) == functions
+    assert _panda_tilt_mads(params) == {click for click, function in functions.items() if function == MADS}
     # cooperative steering: the controller reads the very CarParamsSP that was keyed at start
     assert bool(CI.CP_SP.flags & TeslaFlagsSP.COOP_STEERING) == coop
     assert CI.CC.CP_SP is CI.CP_SP
