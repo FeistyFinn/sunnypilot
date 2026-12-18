@@ -19,8 +19,14 @@ dicts carry only the semantic payload -- the caller stamps t / mono and either f
 
 All time arguments are a single monotonically-increasing clock in seconds; only differences are used,
 so the epoch is free (route-relative, segment-relative, wall-clock -- all give identical counts).
+
+LkasSourceAttributor names the MADS button behind each lkas event (the multi-finger screen gesture or a right
+scroll-wheel tilt mapped to MADS) from the raw vehicle-bus CAN, for the offline tools only. Its one import, the Tesla
+flag bits from opendbc, is a plain enum module.
 """
 from __future__ import annotations
+
+from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP
 
 # The services the state machine needs alive before it starts (mirrors MadsMonitor.SERVICES order).
 MADS_SERVICES = ("pandaStates", "carState", "carControl", "selfdriveState", "onroadEventsSP")
@@ -28,6 +34,77 @@ MADS_SERVICES = ("pandaStates", "carState", "carControl", "selfdriveState", "onr
 GRANT_OK_S = 0.1          # grant latency below this is healthy
 GRANT_TIMEOUT_S = 0.5     # no controlsAllowedLateral this long after a request -> warn (storm precursor)
 IGNORED_SAFETY_MODELS = ("silent", "noOutput")
+
+# The two MADS buttons on the Tesla vehicle bus, decoded from the raw frames the way the panda decodes them
+# (opendbc/safety/modes/tesla.h): UI_status2 (0x3DF) byte 3 = UI_activeTouchPoints; VCLEFT_switchStatus (0x3C2) byte 0
+# bits 0-1 = the mux index, and on mux 1 only (mux 0 reuses the bits for the seat switches), byte 1 bits 0-1 =
+# swcRightTiltLeft and bits 2-3 = swcRightTiltRight, pressed when ON (2).
+VEHICLE_BUS = 1
+SCREEN_ADDR = 0x3DF
+SWITCH_ADDR = 0x3C2
+SOURCE_ADDRS = (SCREEN_ADDR, SWITCH_ADDR)
+SWITCH_ON = 2
+SCREEN_FINGERS = ((TeslaFlagsSP.MADS_SCREEN_BUTTON_3_FINGER, 3), (TeslaFlagsSP.MADS_SCREEN_BUTTON_4_FINGER, 4),
+                  (TeslaFlagsSP.MADS_SCREEN_BUTTON_5_FINGER, 5))
+SCREEN_MINIMUMS = tuple(n for _, n in SCREEN_FINGERS)
+# card raises the lkas event in the update that reads the frame (on the comma 4's drives the frame was logged 2-3 ms
+# before the carState); the window leaves room for a lagging card
+SOURCE_WINDOW_S = 0.1
+SOURCE_SCREEN, SOURCE_TILT, SOURCE_BOTH, SOURCE_UNKNOWN = "screen", "tilt", "screen+tilt", "unknown"
+
+
+def _recent(t: float, rise: float | None) -> bool:
+  return rise is not None and 0.0 <= t - rise <= SOURCE_WINDOW_S
+
+
+class LkasSourceAttributor:
+  """Which MADS button raised an lkas event: `screen` (the multi-finger gesture), `tilt` (a right scroll-wheel tilt
+  mapped to MADS), `screen+tilt` (both rose in the window; carstate_ext raises one event then) or `unknown` (neither
+  rose: no vehicle-bus CAN was logged, e.g. a qlog). A button is the source when its level ROSE within
+  SOURCE_WINDOW_S before the event: the level the panda's MADS button follows, and carstate_ext raises an lkas event
+  only in an update where one rose. configure() takes CarParamsSP.flags (the finger minimum and the clicks mapped to
+  MADS); before it, any finger minimum and both clicks count (a 3-finger level can rise long before the 5-finger one
+  that fired). Flags from before the tilt existed map no click, so a tilt never takes the credit on those drives."""
+
+  def __init__(self):
+    self.screen_fingers: tuple[int, ...] = SCREEN_MINIMUMS   # the minimums that count; () = the gesture is off
+    self.tilt_left = self.tilt_right = True
+    self.reset()
+
+  def reset(self) -> None:
+    """Forget the levels (e.g. after a missing segment): the first frame after it can rise"""
+    self.screen_level = dict.fromkeys(SCREEN_MINIMUMS, False)
+    self.screen_rise: dict[int, float | None] = dict.fromkeys(SCREEN_MINIMUMS)
+    self.tilt_level = False
+    self.tilt_rise: float | None = None
+
+  def configure(self, flags: int) -> None:
+    self.screen_fingers = tuple(n for flag, n in SCREEN_FINGERS if flags & flag)
+    self.tilt_left = bool(flags & TeslaFlagsSP.TILT_LEFT_MADS)
+    self.tilt_right = bool(flags & TeslaFlagsSP.TILT_RIGHT_MADS)
+
+  def on_frame(self, t: float, address: int, bus: int, dat: bytes) -> None:
+    """One raw CAN frame (any address and bus: the rest are ignored)"""
+    if bus != VEHICLE_BUS or len(dat) < 4:
+      return
+    if address == SCREEN_ADDR:
+      for n in SCREEN_MINIMUMS:
+        level = dat[3] >= n
+        if level and not self.screen_level[n]:
+          self.screen_rise[n] = t
+        self.screen_level[n] = level
+    elif address == SWITCH_ADDR and (dat[0] & 0x03) == 1:
+      level = (self.tilt_left and (dat[1] & 0x03) == SWITCH_ON) or (self.tilt_right and ((dat[1] >> 2) & 0x03) == SWITCH_ON)
+      if level and not self.tilt_level:
+        self.tilt_rise = t
+      self.tilt_level = level
+
+  def source(self, t: float) -> str:
+    screen = any(_recent(t, self.screen_rise[n]) for n in self.screen_fingers)
+    tilt = _recent(t, self.tilt_rise)
+    if screen and tilt:
+      return SOURCE_BOTH
+    return SOURCE_SCREEN if screen else SOURCE_TILT if tilt else SOURCE_UNKNOWN
 
 
 class MadsEventDetector:
@@ -39,22 +116,25 @@ class MadsEventDetector:
     self.pal = None
     self.req_t = None               # time of the engage-request edge currently being timed
     self.req_kind = ""              # "lkas" or "latActive"
+    self.req_source: str | None = None   # an lkas request's MADS button (LkasSourceAttributor); None for latActive
     self.prev_lat_active = False
     self.prev_pal = None
     self._storm_prev = False
     # cumulative counters (behind the live "MADS ..." summary line)
     self.n_lkas = 0
+    self.n_lkas_source: dict[str, int] = {}
     self.n_grant_ok = 0
     self.n_grant_slow = 0
     self.n_timeout = 0
     self.n_storm = 0
     self.max_lat = 0.0
 
-  def _arm(self, t: float, kind: str) -> None:
+  def _arm(self, t: float, kind: str, source: str | None = None) -> None:
     # first request edge of an engage cycle wins; ignore once already waiting or already granted
     if self.req_t is None and not self.pal:
       self.req_t = t
       self.req_kind = kind
+      self.req_source = source
 
   def on_panda(self, t: float, panda_states: list) -> list[dict]:
     """panda_states: list of (safety_model_str, controls_allowed, controls_allowed_lateral) for the
@@ -71,7 +151,7 @@ class MadsEventDetector:
       self.n_grant_ok += int(ok)
       self.n_grant_slow += int(not ok)
       self.max_lat = max(self.max_lat, lat)
-      out.append({"event": "mads_grant", "lat": lat, "ok": ok, "kind": self.req_kind})
+      out.append({"event": "mads_grant", "lat": lat, "ok": ok, "kind": self.req_kind, "source": self.req_source})
       self.req_t = None
     if self.prev_pal and not self.pal:                               # disengage/revoke ends the cycle
       self.req_t = None
@@ -83,10 +163,12 @@ class MadsEventDetector:
       self._arm(t, "latActive")
     self.prev_lat_active = lat_active
 
-  def on_lkas(self, t: float, n_pressed: int) -> None:
+  def on_lkas(self, t: float, n_pressed: int, source: str = SOURCE_UNKNOWN) -> None:
+    """n_pressed lkas presses in one carState; source = the MADS button behind them (LkasSourceAttributor.source)"""
     for _ in range(int(n_pressed)):
       self.n_lkas += 1
-      self._arm(t, "lkas")
+      self.n_lkas_source[source] = self.n_lkas_source.get(source, 0) + 1
+      self._arm(t, "lkas", source)
 
   def on_storm(self, t: float, has_storm: bool, immediate, vego) -> list[dict]:
     """has_storm: a controlsMismatchLateral event is present this onroadEventsSP frame. Counts
@@ -106,11 +188,12 @@ class MadsEventDetector:
     out: list[dict] = []
     if self.req_t is not None and not self.pal and (t - self.req_t) > GRANT_TIMEOUT_S:
       self.n_timeout += 1
-      out.append({"event": "mads_grant_timeout", "elapsed": t - self.req_t, "kind": self.req_kind})
+      out.append({"event": "mads_grant_timeout", "elapsed": t - self.req_t, "kind": self.req_kind, "source": self.req_source})
       self.req_t = None
     return out
 
   def summary(self) -> dict:
     """The fields behind the live "MADS ..." summary line, as a dict (live_watch formats the string)."""
     return {"lkas_taps": self.n_lkas, "grants_ok": self.n_grant_ok, "grants_slow": self.n_grant_slow,
-            "timeouts": self.n_timeout, "storms": self.n_storm, "max_lat": self.max_lat}
+            "timeouts": self.n_timeout, "storms": self.n_storm, "max_lat": self.max_lat,
+            "lkas_sources": dict(sorted(self.n_lkas_source.items()))}

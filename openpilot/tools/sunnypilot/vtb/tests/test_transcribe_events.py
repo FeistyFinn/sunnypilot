@@ -18,6 +18,7 @@ import pathlib
 import tempfile
 from unittest import mock
 
+from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP
 from openpilot.cereal import messaging
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.tools.lib.logreader import save_log
@@ -436,7 +437,7 @@ class TestBigModelProvenance(OpenpilotTestCase):
     transcribe_events.transcribe_route(str(tmp_path))
     with open(os.path.join(seg0, "events.meta.json")) as f:
       meta = json.load(f)
-    self.assertEqual(meta["schema"], 4)
+    self.assertEqual(meta["schema"], 5)
     self.assertEqual(meta["big_model"], {"model_frames": 4, "frames": 2, "edges": 2, "off": 1, "off_in_control": 0,
                                          "off_engaged": 0, "loading": 0, "failed": 0, "link_lost": 1,
                                          "jetlink_log_lines": 1})
@@ -447,7 +448,7 @@ class TestBigModelProvenance(OpenpilotTestCase):
     self.assertEqual(rc, 0)
     line = json.loads([ln for ln in out.getvalue().splitlines() if ln.startswith("{")][0])
     self.assertEqual(line["big_model"]["frames"], 2)
-    self.assertEqual(line["schema"], 4)
+    self.assertEqual(line["schema"], 5)
     self.assertEqual([e["event"] for e in line["big_model_events"]], ["big_model_on", "big_model_link_lost", "big_model_off"])
     self.assertEqual(line["big_model_events_more"], 0)
     evs, more = transcribe_events.route_big_model_events(str(tmp_path), limit=1)
@@ -475,14 +476,115 @@ class TestBigModelProvenance(OpenpilotTestCase):
     self.assertEqual((len(evs), more), (50, 30))
     self.assertLess(sum(e["event"] == "big_model_off" and e["in_control"] for e in evs), bm["off_in_control"])
 
-  def test_a_schema_3_sidecar_is_redone(self, tmp_path):
+  def test_an_older_schema_sidecar_is_redone(self, tmp_path):
     seg = _write_seg(tmp_path, 0, [_cs(0.01)])
     transcribe_events.transcribe_route(seg)
     rlog = os.path.join(seg, "rlog.zst")
     self.assertTrue(transcribe_events._seg_current(rlog))
     with open(os.path.join(seg, "events.meta.json")) as f:
       meta = json.load(f)
-    meta["schema"] = 3
+    meta["schema"] = 4
     with open(os.path.join(seg, "events.meta.json"), "w") as f:
       json.dump(meta, f)
     self.assertFalse(transcribe_events._seg_current(rlog))
+
+
+# --- schema 5: the MADS button behind each lkas tap (the screen gesture or a right scroll-wheel tilt) -------------------
+
+FLAGS_TILT_RIGHT_MADS = (TeslaFlagsSP.HAS_VEHICLE_BUS | TeslaFlagsSP.HAS_SWC_STATUS | TeslaFlagsSP.MADS_SCREEN_BUTTON_5_FINGER |
+                         TeslaFlagsSP.TILT_LEFT_PERSONALITY | TeslaFlagsSP.TILT_RIGHT_MADS)
+TOUCH_0, TOUCH_5 = bytes([0, 0, 0, 0, 0, 0, 0, 0]), bytes([0, 0, 0, 5, 0, 0, 0, 0])
+# VCLEFT_switchStatus as the car sends it: byte 0 = 0x29 at rest on mux 1; byte 1 0x55 all OFF, 0x59 tilt right ON,
+# 0x56 tilt left ON. The same 0x56 on mux 0 is the seat moving back
+SWITCH_OFF, TILT_RIGHT_ON, TILT_LEFT_ON = (bytes([0x29, b, 0, 0, 0, 0, 0, 0]) for b in (0x55, 0x59, 0x56))
+SEAT_BACK = bytes([0x00, 0x56, 0, 0, 0, 0, 0, 0])
+
+
+def _can(sec: float, frames: list[tuple[int, bytes]], bus: int = 1):
+  m = messaging.new_message("can", len(frames))
+  for i, (addr, dat) in enumerate(frames):
+    m.can[i].address = addr
+    m.can[i].dat = dat
+    m.can[i].src = bus
+  return _at(m, sec)
+
+
+def _cs_press(sec: float, button: str = "lkas"):
+  m = messaging.new_message("carState")
+  events = m.carState.init("buttonEvents", 2)
+  for be, pressed in zip(events, (True, False), strict=True):
+    be.type = button
+    be.pressed = pressed
+  return _at(m, sec)
+
+
+def _car_params_sp(sec: float, flags: int):
+  m = messaging.new_message("carParamsSP")
+  m.carParamsSP.flags = int(flags)
+  return _at(m, sec)
+
+
+def _panda(sec: float, lateral: bool):
+  m = messaging.new_message("pandaStates", 1)
+  m.pandaStates[0].safetyModel = "tesla"
+  m.pandaStates[0].controlsAllowed = lateral
+  m.pandaStates[0].controlsAllowedLateral = lateral
+  return _at(m, sec)
+
+
+def _mads_alive():
+  return [_panda(0.01, False), _cs(0.02), _at(messaging.new_message("carControl"), 0.03), _sd(False, 0.04), _events_sp(0.05, [])]
+
+
+class TestLkasSource(OpenpilotTestCase):
+  def test_each_tap_names_its_mads_button(self, tmp_path):
+    msgs = [*_mads_alive(), _car_params_sp(0.06, FLAGS_TILT_RIGHT_MADS), _can(0.1, [(0x3DF, TOUCH_0), (0x3C2, SWITCH_OFF)]),
+            _can(1.0, [(0x3DF, TOUCH_5)]), _cs_press(1.003), _panda(1.05, True), _panda(1.5, False),   # the screen gesture
+            _can(1.6, [(0x3DF, TOUCH_0)]),
+            _can(2.0, [(0x3C2, TILT_RIGHT_ON)]), _cs_press(2.003), _can(2.1, [(0x3C2, SWITCH_OFF)]),  # the tilt on MADS
+            _can(2.5, [(0x3C2, TILT_LEFT_ON)]), _cs_press(2.503, "gapAdjustCruise"),                    # Personality
+            _can(3.0, [(0x3C2, SEAT_BACK)]), _cs_press(3.003)]   # an lkas with only a seat frame before it
+    seg = _write_seg(tmp_path, 0, msgs)
+    transcribe_events.transcribe_route(seg)
+    evs = _read(seg)
+    self.assertEqual([(e["t"], e["n"], e["source"]) for e in evs if e["event"] == "mads_lkas"],
+                     [(1.003, 1, "screen"), (2.003, 1, "tilt"), (3.003, 1, "unknown")])
+    grant = [e for e in evs if e["event"] == "mads_grant"]
+    self.assertEqual([(g["kind"], g["source"]) for g in grant], [("lkas", "screen")])
+    timeout = [e for e in evs if e["event"] == "mads_grant_timeout"]
+    self.assertEqual([(e["kind"], e["source"]) for e in timeout], [("lkas", "tilt")])   # never granted: no panda in the log
+    mads = [e for e in evs if e["event"] == "segment_summary"][0]["mads"]
+    self.assertEqual(mads["lkas_taps"], 3)
+    self.assertEqual(mads["lkas_sources"], {"screen": 1, "tilt": 1, "unknown": 1})
+
+  def test_a_drive_before_the_tilt_credits_only_the_screen(self, tmp_path):
+    # flags with no tilt mapped: a tilt frame before an lkas tap is not its source
+    flags = TeslaFlagsSP.HAS_VEHICLE_BUS | TeslaFlagsSP.MADS_SCREEN_BUTTON_5_FINGER
+    msgs = [*_mads_alive(), _car_params_sp(0.06, flags), _can(1.0, [(0x3C2, TILT_RIGHT_ON), (0x3DF, TOUCH_5)]), _cs_press(1.003),
+            _can(2.0, [(0x3C2, SWITCH_OFF), (0x3DF, TOUCH_0)]), _can(3.0, [(0x3C2, TILT_RIGHT_ON)]), _cs_press(3.003)]
+    seg = _write_seg(tmp_path, 0, msgs)
+    transcribe_events.transcribe_route(seg)
+    self.assertEqual([e["source"] for e in _read(seg) if e["event"] == "mads_lkas"], ["screen", "unknown"])
+
+  def test_frames_on_another_bus_are_not_a_source(self, tmp_path):
+    msgs = [*_mads_alive(), _car_params_sp(0.06, FLAGS_TILT_RIGHT_MADS), _can(1.0, [(0x3DF, TOUCH_5)], bus=0), _cs_press(1.003)]
+    seg = _write_seg(tmp_path, 0, msgs)
+    transcribe_events.transcribe_route(seg)
+    self.assertEqual([e["source"] for e in _read(seg) if e["event"] == "mads_lkas"], ["unknown"])
+
+  def test_taps_before_the_mads_services_are_alive_are_not_written(self, tmp_path):
+    # the lkas count is gated on the MADS services like every MADS counter, so mads_lkas and lkas_taps always agree
+    msgs = [_can(1.0, [(0x3DF, TOUCH_5)]), _cs_press(1.003)]
+    seg = _write_seg(tmp_path, 0, msgs)
+    transcribe_events.transcribe_route(seg)
+    evs = _read(seg)
+    self.assertEqual([e for e in evs if e["event"] == "mads_lkas"], [])
+    self.assertEqual([e for e in evs if e["event"] == "segment_summary"][0]["mads"]["lkas_sources"], {})
+
+  def test_a_missing_segment_forgets_the_levels(self, tmp_path):
+    # the tilt is held at the end of segment 0 and segment 1 is missing: whether it was released in between is unknown,
+    # so the first frame after the gap may be the press behind the tap that follows it
+    _write_seg(tmp_path, 0, [*_mads_alive(), _car_params_sp(0.06, FLAGS_TILT_RIGHT_MADS), _can(1.0, [(0x3C2, TILT_RIGHT_ON)])])
+    seg2 = _write_seg(tmp_path, 2, [*_mads_alive(), _can(120.0, [(0x3C2, TILT_RIGHT_ON)]), _cs_press(120.003)])
+    transcribe_events.transcribe_route(str(tmp_path))
+    self.assertEqual([e["source"] for e in _read(seg2) if e["event"] == "mads_lkas"], ["tilt"])
