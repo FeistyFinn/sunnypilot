@@ -18,9 +18,9 @@ and at each carState frame compares:
 A clean fix => CONTROL shows a thrash of lkas toggles (and/or unknown events); TEST shows exactly
 one clean toggle per real gesture and never the thrash.
 
-Run on the device (build + deps live there):
-  PYTHONPATH=/data/openpilot /usr/local/venv/bin/python /data/openpilot/openpilot/tools/sunnypilot/vtb/storm_button_replay.py \
-      /data/media/0/realdata/<route>--0 /data/media/0/realdata/<route>--1 [...]
+Run it on the Mac against pulled drives (on a comma it refuses unless IsOffroad == 1: a full rlog decode must never
+compete with a moving comma's control stack):
+  .venv/bin/python openpilot/tools/sunnypilot/vtb/storm_button_replay.py <route>--0 <route>--1 [...]
 """
 import itertools
 import sys
@@ -33,6 +33,7 @@ from opendbc.sunnypilot.car.tesla.carstate_ext import CarStateExt
 from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP
 
 from openpilot.tools.lib.logreader import LogReader
+from openpilot.tools.sunnypilot.vtb import logio
 
 ButtonType = structs.CarState.ButtonEvent.Type
 
@@ -56,6 +57,7 @@ def summarize_events(evs):
 
 
 def main(seg_paths):
+  logio.refuse_unless_offroad("storm_button_replay")   # a full rlog decode: never on a moving comma
   # carFingerprint from the first carParams we see (needed to pick the DBC)
   fp = None
   for p in seg_paths:
@@ -145,5 +147,5 @@ if __name__ == "__main__":
   # Segment dirs are required: the old fallback pointed at one historical route's on-device paths,
   # which exist on no current device.
   if not sys.argv[1:]:
-    sys.exit("usage: storm_button_replay.py <segment dir> [<segment dir> ...]   (e.g. /data/media/0/realdata/<route>--0)")
+    sys.exit("usage: storm_button_replay.py <segment dir> [<segment dir> ...]   (pulled <route>--<n> directories)")
   sys.exit(main(sys.argv[1:]))

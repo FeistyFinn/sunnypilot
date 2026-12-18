@@ -31,6 +31,7 @@ except ModuleNotFoundError:
 
 import numpy as np
 
+from openpilot.tools.sunnypilot.vtb import logio
 from openpilot.tools.sunnypilot.vtb.fit_steer_inertia import (
   default_routes, load_route, resample_and_alpha, id_mask, fit_report, banner, pool_segs,
   DEADZONE_NM, ALPHA_FLOOR, DT_LAT_CTRL, DEFAULT_RC,
@@ -159,6 +160,7 @@ def render_verdict(pooled: dict, rc: float) -> bool:
 
 
 def main() -> int:
+  logio.refuse_unless_offroad("diagnose_inertia_id")   # a full rlog decode: never on a moving comma
   ap = argparse.ArgumentParser(description="Diagnose whether STEER_INERTIA_J is identifiable from VTB drive logs")
   ap.add_argument("--routes", nargs="*", default=None, help="route names (default: all local drives, every device profile root)")
   ap.add_argument("--rc", type=float, default=DEFAULT_RC, help="alpha LPF RC (default %(default)s)")

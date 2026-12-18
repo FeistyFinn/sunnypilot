@@ -192,6 +192,7 @@ def table_lines(results: list[dict], min_shadow: int = 0) -> list[str]:
 
 
 def main():
+  logio.refuse_unless_offroad("analyze_shadow")   # a full rlog decode: never on a moving comma
   ap = argparse.ArgumentParser(description="Analyze VTB inertia-comp shadow-mode telemetry from drive rlogs")
   ap.add_argument("--dir", default=None, help="dir with <route>--<seg>/rlog.zst (default: the device-profile log roots)")
   ap.add_argument("--device", default=None, help="device profile whose log root to scan (default: every profile root)")

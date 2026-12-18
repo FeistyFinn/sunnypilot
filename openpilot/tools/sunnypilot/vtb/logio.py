@@ -423,9 +423,19 @@ def on_comma_and_not_offroad() -> bool:
     return True
 
 
+def refuse_unless_offroad(tool: str) -> None:
+  """The start-up guard of the rlog-decoding VTB tools, called first in their main(): on a comma that is not confirmed
+  offroad, exit before decoding anything. A full rlog decode (or a cffi compile of the safety code) competes with the
+  control stack, and on a moving comma that means commIssue and a disengage. Off-device (the Mac) it does nothing."""
+  if on_comma_and_not_offroad():
+    raise SystemExit(f"{tool}: refusing to run on a comma that is not confirmed offroad (IsOffroad != 1) -- it may be " +
+                     "MOVING. Run it offline on the Mac.")
+
+
 def main() -> int:
   """Pre-warm the signals.npz cache for route(s) so a subsequent parallel report run
   (fit_steer_inertia + analyze_shadow) hits the cache instead of each decoding the rlogs."""
+  refuse_unless_offroad("logio")   # a full rlog decode: never on a moving comma
   import argparse
   ap = argparse.ArgumentParser(description="Pre-warm the VTB signal cache (signals.npz).")
   ap.add_argument("routes", nargs="+", help="route names / seg dirs / rlog paths")

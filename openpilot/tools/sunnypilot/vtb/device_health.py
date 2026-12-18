@@ -26,8 +26,8 @@ Design constraints (validated against source + real rlogs):
    share of modelV2 frames and modelExecutionTime split big/small (with a host-linked big model it includes the
    link's round trip).
  - maxTempC is 5s-filtered (lags load, ramps from 0 at drive start); use percentiles, not min.
- - Self-contained: reuses only the device-profile log roots, the LogReader read pattern and event_names; the
-   shared signals.npz cache and logio resolvers are never touched.
+ - Self-contained: reuses only the device-profile log roots, the LogReader read pattern, event_names and logio's offroad
+   guard (on a comma it refuses unless IsOffroad == 1); the shared signals.npz cache and logio resolvers are never touched.
 
 Usage:
   device_health.py <route|seg|rlog ...>     # specific routes
@@ -55,7 +55,7 @@ except ModuleNotFoundError:
 
 import numpy as np
 
-from openpilot.tools.sunnypilot.vtb import device_profile, event_names
+from openpilot.tools.sunnypilot.vtb import device_profile, event_names, logio
 from openpilot.tools.sunnypilot.vtb.vtb_constants import DEFAULT_DEVICE_TYPE, device_hw
 
 # Log file preference per segment: rlog (full, carries modelV2) first, else qlog (24x smaller, no
@@ -713,6 +713,7 @@ def build_note(rep):
 
 # --------------------------------------------------------------------------- main
 def main():
+  logio.refuse_unless_offroad("device_health")   # a full rlog decode: never on a moving comma
   ap = argparse.ArgumentParser(description="Onroad device-health readout from pulled comma rlogs.")
   ap.add_argument("routes", nargs="*", help="route names / seg dirs / rlog paths")
   ap.add_argument("--all", action="store_true", help="every locally-preserved route")

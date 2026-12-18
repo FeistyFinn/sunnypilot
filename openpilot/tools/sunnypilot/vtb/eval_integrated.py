@@ -423,6 +423,7 @@ def eval_route(route, device=None):
 
 
 def main():
+  logio.refuse_unless_offroad("eval_integrated")   # a full rlog decode: never on a moving comma
   ap = argparse.ArgumentParser(description="Evaluate the VTB integrated changes on pulled drive(s).")
   ap.add_argument("--routes", nargs="*", help="route names / seg dirs / rlog paths (default: all local)")
   ap.add_argument("--device", default=None, help="device profile whose log root to use (default: every profile root)")

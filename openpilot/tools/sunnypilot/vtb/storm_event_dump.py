@@ -9,11 +9,13 @@ from typing import Any
 
 from opendbc.car import structs
 from openpilot.tools.lib.logreader import LogReader
+from openpilot.tools.sunnypilot.vtb import logio
 
 ButtonType = structs.CarState.ButtonEvent.Type
 
 
 def main(seg_paths):
+  logio.refuse_unless_offroad("storm_event_dump")   # a full rlog decode: never on a moving comma
   t0 = None
   # list[Any]: the record is heterogeneous -- [int count, float|None first_t, float|None last_t]
   ev: defaultdict[str, list[Any]] = defaultdict(lambda: [0, None, None])      # onroadEvents name -> record
@@ -74,5 +76,5 @@ if __name__ == "__main__":
   # Segment dirs are required: the old fallback pointed at one historical route's on-device paths,
   # which exist on no current device.
   if not sys.argv[1:]:
-    sys.exit("usage: storm_event_dump.py <segment dir> [<segment dir> ...]   (e.g. /data/media/0/realdata/<route>--0)")
+    sys.exit("usage: storm_event_dump.py <segment dir> [<segment dir> ...]   (pulled <route>--<n> directories)")
   sys.exit(main(sys.argv[1:]))

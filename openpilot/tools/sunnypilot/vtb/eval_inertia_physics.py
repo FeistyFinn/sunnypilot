@@ -43,6 +43,7 @@ except ModuleNotFoundError:
 
 import numpy as np
 
+from openpilot.tools.sunnypilot.vtb import logio
 from openpilot.tools.sunnypilot.vtb.fit_steer_inertia import (
   default_routes, load_route, resample_and_alpha, pool_segs, robust_fit, id_mask, id_mask_handsoff, estimate_J,
   DEADZONE_NM, ALPHA_FLOOR, DT_LAT_CTRL, DEFAULT_RC, J_LIT_LO, J_LIT_HI, COULOMB_OMEGA0,
@@ -215,6 +216,7 @@ def build_report(routes, per_route, pooled) -> list[str]:
 
 
 def main():
+  logio.refuse_unless_offroad("eval_inertia_physics")   # a full rlog decode: never on a moving comma
   ap = argparse.ArgumentParser(description="Adversarial physics evaluation of the VTB inertia-comp fit")
   ap.add_argument("--routes", nargs="*", default=None, help="route names (default: all local drives, every device)")
   ap.add_argument("--out", default=None, help="write the markdown report to this path (else stdout)")
