@@ -24,6 +24,8 @@ guards a failure that an upstream sync has produced SILENTLY before -- CI green,
                       the right scroll-wheel tilt as a second MADS button, which must change together on both sides:
                       the panda's mux 1 filter and its screen-OR-tilt button level, and carstate_ext's mux 1 filter, its
                       OR of the clicks mapped to MADS and its screen-and-tilt combination (the twin of the panda's OR).
+                      And the VTB panda tests that lock them: the tilt's (test_tesla_vtb.py, which must exist) and the
+                      0x118 gas RX check.
   relocation          nothing tracked at a pre-`openpilot/` root path, the root tools/ directory holds upstream's
                       entries only, and openpilot/ is a real tree: files left behind by the directory move drop out of
                       lint and tests instead of failing them.
@@ -69,6 +71,8 @@ DIVERGENCE_FILES = (
   "openpilot/selfdrive/ui/sunnypilot/mici/layouts/tesla.py",
 )
 TESLA_TESTS = "opendbc_repo/opendbc/safety/tests/test_tesla.py"
+# the tilt's panda tests, in a VTB-only module so an upstream append at the end of test_tesla.py cannot drop them
+TESLA_VTB_TESTS = "opendbc_repo/opendbc/safety/tests/test_tesla_vtb.py"
 TESLA_SAFETY = "opendbc_repo/opendbc/safety/modes/tesla.h"
 CARSTATE_EXT = "opendbc_repo/opendbc/sunnypilot/car/tesla/carstate_ext.py"
 DIVERGENCE_PINS = (
@@ -86,6 +90,11 @@ DIVERGENCE_PINS = (
   (CARSTATE_EXT, "elif not (screen_start or tilt_start) and (gesture_events or tilt_mads_presses):"),
   (TESLA_TESTS, "def test_mads_screen_button_finger_count_ge_match("),
   (TESLA_TESTS, "def test_mads_screen_button_overshoot_pressed("),
+  # gas is upstream's 0x118 pedal position again: the VTB test in upstream's base class that keeps 0x118 RX checked
+  (TESLA_TESTS, "def test_gas_pedal_rx_checked("),
+  # the tilt's panda tests (the 0x3C2 RX table per safety param, the lag that exits controls, the two-source edges)
+  (TESLA_VTB_TESTS, "class TestTeslaVehicleBusTiltSafety(test_tesla.TestTeslaVehicleBusSafety):"),
+  (TESLA_VTB_TESTS, "def test_rx_checks_per_param_sp("),
 )
 UPSTREAM_EQ_TEST = re.compile(r"def test_mads_screen_button_finger_count_match\b")
 
@@ -315,13 +324,15 @@ def check_divergence(root: str) -> list[str]:
       errors.append(f"divergence: {rel} lost its '{DIVERGENCE_MARKER}' comment")
   for rel, pin in DIVERGENCE_PINS:
     src = _read(root, rel)
-    if src is not None and normalize(pin) not in normalize(src):
+    if src is None:   # a pinned file must exist: a pin alone would pass on a deleted or renamed file
+      errors.append(f"divergence: {rel} is missing")
+    elif normalize(pin) not in normalize(src):
       errors.append(f"divergence: {rel} no longer has `{pin}`")
   tests = _read(root, TESLA_TESTS)
   if tests is not None and UPSTREAM_EQ_TEST.search(tests):
     errors.append(f"divergence: {TESLA_TESTS} has upstream's test_mads_screen_button_finger_count_match (the `==` " +
                   "match): resolve that conflict to OUR `>=` tests, not upstream's")
-  return errors
+  return sorted(set(errors), key=errors.index)   # a missing pinned file is reported once, not once per pin
 
 
 def check_relocation(root: str, rev: str = "HEAD") -> list[str]:
