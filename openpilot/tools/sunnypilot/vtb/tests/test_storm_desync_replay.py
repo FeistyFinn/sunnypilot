@@ -48,8 +48,9 @@ def _at(m, tick: float):
   return m
 
 
-def write_drive(root, flags: int | None, safety: int) -> str:
-  """3 s of a drive at 100 Hz: one CAN batch then one carState per 10 ms tick; 0x3C2 mux 1 at 10 Hz, 0x3DF at 2 Hz"""
+def write_drive(root, flags: int | None, safety: int, switch_len: int = 8) -> str:
+  """3 s of a drive at 100 Hz: one CAN batch then one carState per 10 ms tick; 0x3C2 mux 1 at 10 Hz (switch_len bytes),
+  0x3DF at 2 Hz"""
   cp = messaging.new_message("carParams")
   cp.carParams.carFingerprint = "TESLA_MODEL_3"
   cp.carParams.init("safetyConfigs", 1)
@@ -63,7 +64,7 @@ def write_drive(root, flags: int | None, safety: int) -> str:
   for tick in range(1, 300):
     frames = []
     if tick % 10 == 0 or tick in SWITCH_AT:
-      frames.append((0x3C2, SWITCH[SWITCH_AT.get(tick, "off")]))
+      frames.append((0x3C2, SWITCH[SWITCH_AT.get(tick, "off")][:switch_len]))
     if tick % 50 == 0:
       frames.append((0x3DF, bytes([0, 0, 0, TOUCH_AT.get(tick, 0), 0, 0, 0, 0])))
     can = messaging.new_message("can", len(frames))
@@ -137,3 +138,24 @@ class TestStormDesyncReplay(OpenpilotTestCase):
     res = run(seg)
     assert res.mapping.startswith("screen 3+ fingers, tilt left off, tilt right off"), res.mapping
     self.assertEqual(self.counts(res), (1, 0, 1, 0, 0))
+
+  def test_a_short_switch_status_maps_no_tilt(self, tmp_path):
+    # the car start sets HAS_SWC_STATUS only for an 8-byte 0x3C2 (and the panda's RX check matches on that length), so
+    # a tilt override on a 7-byte switch status maps nothing: replaying it as a MADS tilt would invent a storm
+    seg = write_drive(tmp_path, FLAGS_SCREEN_5, SAFETY_SCREEN_5, switch_len=7)
+    res = run(seg, tilt_right="mads")
+    assert "tilt right off" in res.mapping, res.mapping
+    self.assertEqual(self.counts(res), (1, 0, 1, 0, 0))
+
+  def test_no_vehicle_bus_is_not_tested(self, tmp_path):
+    # carstate_ext reads no MADS button without HAS_VEHICLE_BUS (no Bus.adas parser), under any override
+    seg = write_drive(tmp_path, TeslaFlagsSP.COOP_STEERING, 0)
+    for overrides in ({}, {"tilt_right": "mads", "fingers": 5}):
+      with self.subTest(**overrides):
+        res = run(seg, **overrides)
+        assert res.not_tested.startswith("no vehicle bus at car start"), res.not_tested
+        self.assertEqual(self.counts(res), (0, 0, 0, 0, 0))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+          self.assertEqual(storm_desync_replay.report(res), 1)
+        assert "NOT TESTED: no vehicle bus at car start" in out.getvalue(), out.getvalue()
+        assert "CLEAN" not in out.getvalue()

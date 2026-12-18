@@ -27,8 +27,9 @@ Both sides are set up from the route's own car start: its CarParamsSP flags (ope
 its CarParams safetyParam. --fingers N and --tilt-left / --tilt-right {off,personality,mads} replay another mapping
 instead: they re-run the car start's own init (opendbc/sunnypilot/car/interfaces.py) with those params, so the flags
 and the panda bits change together, as on the device. A tilt needs an 8-byte 0x3C2 on the route's vehicle bus. A route without
-CarParamsSP replays the screen gesture at --fingers (default 3). The panda is never ticked, so its RX-check lag and
-heartbeat exits are not modeled.
+CarParamsSP replays the screen gesture at --fingers (default 3). A route whose car start saw no vehicle bus (no 0x3DF on
+bus 1) has no MADS button to replay, under any override: it reads NOT TESTED (exit 1), never CLEAN. The panda is never
+ticked, so its RX-check lag and heartbeat exits are not modeled.
 
 Build/deps: the safety lib compiles on the fly (cffi + cc), in the superproject venv or opendbc's:
   .venv/bin/python openpilot/tools/sunnypilot/vtb/storm_desync_replay.py <seg> [<seg> ...]
@@ -90,6 +91,7 @@ class ReplayResult:
   panda_edges: int = 0
   lockstep_violations: list = field(default_factory=list)   # (t, openpilot lkas, panda edges) per batch
   desync_windows: list = field(default_factory=list)        # [start_t, frames, lkas presses so far]
+  not_tested: str = ""      # why nothing was replayed (zero counts there mean no data, not clean)
 
   @property
   def worst_desync(self) -> int:
@@ -185,6 +187,11 @@ def run(seg_paths: list[str], fingers: int | None = None, tilt_left: str | None 
   overridden = fingers is not None or tilt_left is not None or tilt_right is not None
   res = ReplayResult(mapping=f"{describe(CP_SP.flags)} [{'override' if overridden else 'from the route'}; " +
                      f"flags=0x{CP_SP.flags:x}, panda safetyParam=0x{CP_SP.safetyParam:x}]")
+  if not CP_SP.flags & TeslaFlagsSP.HAS_VEHICLE_BUS:
+    # the car start maps neither the gesture nor a tilt without the vehicle bus, and carstate_ext's parser has no
+    # Bus.adas then: nothing to replay
+    res.not_tested = "no vehicle bus at car start (no 0x3DF on bus 1): no MADS button to replay"
+    return res
   ext = CarStateExt(CP, CP_SP)
   cp_adas = CarStateExt.get_parser(CP, CP_SP)[Bus.adas]
   safety = setup_panda(CP_SP.safetyParam, route.safety_param)
@@ -230,6 +237,10 @@ def run(seg_paths: list[str], fingers: int | None = None, tilt_left: str | None 
 
 def report(res: ReplayResult) -> int:
   print(f"MADS buttons              : {res.mapping}")
+  if res.not_tested:
+    print("\n=== VERDICT ===")
+    print(f"  NOT TESTED: {res.not_tested}")
+    return 1
   print(f"carState frames           : {res.carstates}")
   print(f"openpilot lkas events     : {res.lkas}   (driving personality steps: {res.personality})")
   print(f"panda MADS rising edges   : {res.panda_edges}")
