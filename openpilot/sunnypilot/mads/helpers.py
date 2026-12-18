@@ -54,11 +54,25 @@ def tesla_tilt_mads(CP_SP: structs.CarParamsSP | None) -> bool:
   return CP_SP is not None and bool(CP_SP.flags & (TeslaFlagsSP.TILT_LEFT_MADS | TeslaFlagsSP.TILT_RIGHT_MADS))
 
 
-def tesla_tilt_mads_selected(tilt_left, tilt_right) -> bool:
+def tesla_tilt_mads_selected(tilt_left: int | None, tilt_right: int | None) -> bool:
   """True when either stored tilt param (TeslaRightScrollTiltLeft / TeslaRightScrollTiltRight) selects MADS: what a
   settings page sees before the car start. Only the exact ScrollTiltFunction.MADS ordinal counts, since opendbc treats
   an out-of-range or unparsable value as Off."""
   return ScrollTiltFunction.MADS in (tilt_left, tilt_right)
+
+
+def tesla_tilt_mads_at_car_start(CP_SP: structs.CarParamsSP | None, params: Params) -> bool:
+  """The car start's answer to "is a right scroll-wheel tilt click a MADS button": the EFFECTIVE CP_SP flags
+  (tesla_tilt_mads). With MADS off, opendbc _initialize_tesla_scroll_tilt maps no click to MADS (there is no MADS to
+  toggle, and the panda would RX check 0x3C2 for it), so there the flags cannot tell; the stored selection on a car
+  whose start detected VCLEFT_switchStatus (HAS_SWC_STATUS) stands in. That click is the car's MADS button as soon as
+  MADS is on, and a drive with MADS off must not persist the limited set's writes it would then never undo."""
+  if tesla_tilt_mads(CP_SP):
+    return True
+  if CP_SP is None or not CP_SP.flags & TeslaFlagsSP.HAS_SWC_STATUS or params.get_bool("Mads"):
+    return False
+  return tesla_tilt_mads_selected(params.get("TeslaRightScrollTiltLeft", return_default=True),
+                                  params.get("TeslaRightScrollTiltRight", return_default=True))
 
 
 def is_mads_limited(brand: str, has_vehicle_bus: bool, screen_button: Callable[[], int], tilt_mads: Callable[[], bool]) -> bool:
@@ -76,7 +90,7 @@ def is_mads_limited(brand: str, has_vehicle_bus: bool, screen_button: Callable[[
   read only for a vehicle-bus Tesla: rivian returns first, and test_rivian_forced_to_disengage asserts
   params.get is never called for it. tilt_mads is a lazy getter returning True when a right scroll-wheel tilt click
   is a MADS button, read only for a vehicle-bus Tesla whose screen button is Off. The car start passes the effective
-  CP_SP flags (tesla_tilt_mads), the settings pages the stored params (tesla_tilt_mads_selected).
+  CP_SP flags (tesla_tilt_mads_at_car_start), the settings pages the stored params (tesla_tilt_mads_selected).
   """
   if brand == "rivian":
     return True
@@ -93,11 +107,12 @@ def is_mads_limited(brand: str, has_vehicle_bus: bool, screen_button: Callable[[
 
 
 def get_mads_limited_brands(CP: structs.CarParams, CP_SP: structs.CarParamsSP, params: Params) -> bool:
-  # The tilt comes from the car start's EFFECTIVE flags, never the tilt params: a tilt param on MADS maps nothing on a
-  # car without VCLEFT_switchStatus, and must not lift the limit there (MADS would then have no button at all).
+  # The tilt comes from the car start's EFFECTIVE flags, not the tilt params: a tilt param on MADS maps nothing on a
+  # car without VCLEFT_switchStatus, and must not lift the limit there (MADS would then have no button at all). The one
+  # exception is MADS off, where the car start maps no click to MADS at all (tesla_tilt_mads_at_car_start).
   return is_mads_limited(CP.brand, tesla_has_vehicle_bus(CP_SP),
                          lambda: params.get("TeslaMadsScreenButton", return_default=True),
-                         lambda: tesla_tilt_mads(CP_SP))
+                         lambda: tesla_tilt_mads_at_car_start(CP_SP, params))
 
 
 def read_steering_mode_param(CP: structs.CarParams, CP_SP: structs.CarParamsSP, params: Params):

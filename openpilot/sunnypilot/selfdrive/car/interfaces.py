@@ -116,6 +116,11 @@ def initialize_params(params) -> list[dict[str, Any]]:
     "SubaruStopAndGoManualParkingBrake",
   ])
 
+  # mads: with MADS off, opendbc maps no right scroll-wheel tilt click to MADS (_initialize_tesla_scroll_tilt)
+  keys.extend([
+    "Mads",
+  ])
+
   # tesla
   keys.extend([
     "TeslaCoopSteering",

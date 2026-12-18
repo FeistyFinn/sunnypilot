@@ -14,7 +14,8 @@ a mid-drive write harmless. It does so by reading these keys only at car start:
   card Car.__init__ -> initialize_params -> opendbc setup_interfaces -> CarParamsSP.flags (carstate_ext's
   finger count and per-click tilt functions, the coop controller) + CarParamsSP.safetyParam (the panda's finger
   count and tilt MADS bits); pandad reads CarParamsSP once per onroad transition. selfdrived's MADS reads the
-  screen-button state once, in __init__, and takes the tilt from that CarParamsSP's flags, never the params.
+  screen-button state once, in __init__, and takes the tilt from that CarParamsSP's flags (the tilt params only with
+  MADS off, where they lift no limit that steers anything: MADS stays off for the whole drive).
 
 Both halves of each MADS button (the screen gesture and the tilt clicks) therefore re-key together at the next
 offroad->onroad transition.
@@ -549,6 +550,7 @@ class TestMidDriveRemoteWrite(OpenpilotTestCase):
     params = Params()
     params.put_bool("Mads", True, block=True)
     params.put("MadsSteeringMode", MadsSteeringModeOnBrake.REMAIN_ACTIVE, block=True)
+    params.put_bool("MadsUnifiedEngagementMode", False, block=True)
     params.put("TeslaMadsScreenButton", MadsScreenButtonType.OFF, block=True)
     _put_tilt(params, (MADS, MADS))
     CI = _car_start(params, switch_status=False)
@@ -557,6 +559,42 @@ class TestMidDriveRemoteWrite(OpenpilotTestCase):
     assert params.get("MadsSteeringMode") == MadsSteeringModeOnBrake.DISENGAGE
     assert params.get_bool("MadsUnifiedEngagementMode")
     assert _selfdrived_mads(params, CI.CP).steering_mode_on_brake == MadsSteeringModeOnBrake.DISENGAGE
+
+  def test_mads_off_maps_no_tilt_to_mads_and_forces_nothing(self):
+    """With MADS off the car start maps no click to MADS on either side (no 0x3C2 RX check for a button that does
+    nothing), yet the click on MADS still counts as the car's MADS button for the limited set: a MADS-off drive must not
+    persist Disengage-on-brake + UEM on, which the drive after turning MADS on would never undo."""
+    params = Params()
+    params.put_bool("Mads", False, block=True)
+    params.put("MadsSteeringMode", MadsSteeringModeOnBrake.REMAIN_ACTIVE, block=True)
+    params.put_bool("MadsUnifiedEngagementMode", False, block=True)
+    params.put("TeslaMadsScreenButton", MadsScreenButtonType.OFF, block=True)
+    CI = _car_start(params)  # the tilt params at their defaults: left Personality, right MADS
+    assert _panda_tilt_mads(params) == set()
+    assert _carstate_tilt(CI.CS) == {"left": PERSONALITY, "right": OFF}
+    assert params.get("MadsSteeringMode") == MadsSteeringModeOnBrake.REMAIN_ACTIVE
+    assert not params.get_bool("MadsUnifiedEngagementMode")
+
+    params.put_bool("Mads", True, block=True)  # turned on offroad: the next drive maps the click, still nothing forced
+    CI = _car_start(params)
+    assert _panda_tilt_mads(params) == {"right"}
+    assert _carstate_tilt(CI.CS) == {"left": PERSONALITY, "right": MADS}
+    assert params.get("MadsSteeringMode") == MadsSteeringModeOnBrake.REMAIN_ACTIVE
+    assert not params.get_bool("MadsUnifiedEngagementMode")
+    assert _selfdrived_mads(params, CI.CP).steering_mode_on_brake == MadsSteeringModeOnBrake.REMAIN_ACTIVE
+
+  def test_mads_off_without_a_mads_tilt_is_limited_as_before(self):
+    """The MADS-off exception covers only a click selected for MADS: with screen Off and no tilt on MADS the car has no
+    MADS button whatever the Mads toggle says, so the limited set's writes happen as they always have."""
+    params = Params()
+    params.put_bool("Mads", False, block=True)
+    params.put("MadsSteeringMode", MadsSteeringModeOnBrake.REMAIN_ACTIVE, block=True)
+    params.put_bool("MadsUnifiedEngagementMode", False, block=True)
+    params.put("TeslaMadsScreenButton", MadsScreenButtonType.OFF, block=True)
+    _put_tilt(params, (PERSONALITY, OFF))
+    _car_start(params)
+    assert params.get("MadsSteeringMode") == MadsSteeringModeOnBrake.DISENGAGE
+    assert params.get_bool("MadsUnifiedEngagementMode")
 
   def _assert_in_lockstep(self, CI, params: Params, mads: ModularAssistiveDrivingSystem, button: int, coop: bool,
                           tilt: tuple[int, int]):

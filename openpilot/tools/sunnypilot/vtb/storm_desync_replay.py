@@ -26,7 +26,7 @@ and reports:
 Both sides are set up from the route's own car start: its CarParamsSP flags (openpilot) and safetyParam (panda), and
 its CarParams safetyParam. --fingers N and --tilt-left / --tilt-right {off,personality,mads} replay another mapping
 instead: they re-run the car start's own init (opendbc/sunnypilot/car/interfaces.py) with those params, so the flags
-and the panda bits change together, as on the device. A tilt needs 0x3C2 on the route's vehicle bus. A route without
+and the panda bits change together, as on the device. A tilt needs an 8-byte 0x3C2 on the route's vehicle bus. A route without
 CarParamsSP replays the screen gesture at --fingers (default 3). The panda is never ticked, so its RX-check lag and
 heartbeat exits are not modeled.
 
@@ -78,7 +78,7 @@ class RouteCarStart:
   safety_param: int        # CarParams.safetyConfigs[-1].safetyParam
   flags: int | None        # CarParamsSP.flags; None: the route logged no CarParamsSP
   sp_safety_param: int     # CarParamsSP.safetyParam (0 without CarParamsSP)
-  has_switch_status: bool  # 0x3C2 on the vehicle bus: the car start's HAS_SWC_STATUS test
+  has_switch_status: bool  # an 8-byte 0x3C2 on the vehicle bus: the car start's HAS_SWC_STATUS test
 
 
 @dataclass
@@ -111,7 +111,7 @@ def read_car_start(seg_paths: list[str]) -> RouteCarStart | None:
       elif w == "carParamsSP" and flags is None:
         flags, sp_safety_param = int(msg.carParamsSP.flags), int(msg.carParamsSP.safetyParam)
       elif w == "can" and not has_switch_status:
-        has_switch_status = any(c.address == SWITCH_ADDR and c.src == VEHICLE_BUS for c in msg.can)
+        has_switch_status = any(c.address == SWITCH_ADDR and c.src == VEHICLE_BUS and len(c.dat) == 8 for c in msg.can)
       if fingerprint is not None and flags is not None and has_switch_status:
         return RouteCarStart(fingerprint, safety_param, flags, sp_safety_param, True)
   if fingerprint is None:
