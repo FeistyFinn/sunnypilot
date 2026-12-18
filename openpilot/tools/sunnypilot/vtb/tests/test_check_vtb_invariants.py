@@ -245,7 +245,9 @@ class TestCheckVtbInvariants(unittest.TestCase):
     # each side of the scroll-wheel tilt MADS button: a resolution that takes upstream's side drops it without a conflict
     for rel, old, new in ((inv.TESLA_SAFETY, "safety.tesla_mads_screen_pressed || safety.tesla_mads_tilt_pressed",
                            "safety.tesla_mads_screen_pressed"),
-                          (inv.CARSTATE_EXT, "if int(index) != 1:", "if False:")):
+                          (inv.CARSTATE_EXT, "if int(index) != 1:", "if False:"),
+                          # the openpilot twin of the panda's OR: taking the gesture's events alone drops it silently
+                          (inv.CARSTATE_EXT, "(gesture_events or tilt_mads_presses)", "gesture_events")):
       with self.subTest(rel=rel):
         _replace(self.root, rel, old, new)
         self.assertOnly("MADS divergence", f"{rel} no longer has")

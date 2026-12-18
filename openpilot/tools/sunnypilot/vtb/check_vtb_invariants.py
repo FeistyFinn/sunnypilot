@@ -22,8 +22,8 @@ guards a failure that an upstream sync has produced SILENTLY before -- CI green,
                       opendbc safety mode, its carstate twin and the panda test, the tests that lock it present and
                       upstream's `==` test absent. Taking upstream's side of that conflict reverts the storm fix. Also
                       the right scroll-wheel tilt as a second MADS button, which must change together on both sides:
-                      the panda's mux 1 filter and its screen-OR-tilt button level, and carstate_ext's mux 1 filter and
-                      its OR of the clicks mapped to MADS.
+                      the panda's mux 1 filter and its screen-OR-tilt button level, and carstate_ext's mux 1 filter, its
+                      OR of the clicks mapped to MADS and its screen-and-tilt combination (the twin of the panda's OR).
   relocation          nothing tracked at a pre-`openpilot/` root path, the root tools/ directory holds upstream's
                       entries only, and openpilot/ is a real tree: files left behind by the directory move drop out of
                       lint and tests instead of failing them.
@@ -81,6 +81,9 @@ DIVERGENCE_PINS = (
   (TESLA_SAFETY, "safety.tesla_mads_tilt_pressed = (safety_setup.tesla_mads_tilt_left && (tilt_left == 2U)) ||"),
   (CARSTATE_EXT, "if int(index) != 1:"),
   (CARSTATE_EXT, "tilt_level = ((self.tilt_left_function == ScrollTiltFunction.MADS and left_pressed) or"),
+  # openpilot's twin of the panda's screen-OR-tilt level: an update raises at most one lkas event once the screen is
+  # involved, and only when both levels were low at its start (else the panda's OR may not have risen)
+  (CARSTATE_EXT, "elif not (screen_start or tilt_start) and (gesture_events or tilt_mads_presses):"),
   (TESLA_TESTS, "def test_mads_screen_button_finger_count_ge_match("),
   (TESLA_TESTS, "def test_mads_screen_button_overshoot_pressed("),
 )
