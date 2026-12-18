@@ -51,9 +51,11 @@ subtle one on the highway, with no gain tables to maintain.
 3. Optionally set **Right Scroll Wheel Tilt Left** and **Right Scroll Wheel Tilt Right** on the **sunnylink** settings
    page, Vehicle → Tesla Settings: Off / Driving Personality / MADS (default: left = Driving Personality, right =
    MADS). Driving Personality needs openpilot longitudinal control. Like the screen button, the tilts need the
-   deprecated Tesla harness, and the car's own tilt action still happens. With a tilt set to MADS the panda also
-   watches the steering-wheel switch signal: if it stops for more than a second, openpilot disengages completely,
-   steering and speed control both.
+   deprecated Tesla harness, and the car's own tilt action still happens. With a tilt set to MADS (and MADS on) the
+   panda also watches the steering-wheel switch signal: if it stops for more than a second, openpilot disengages
+   completely, steering and speed control both. With the MADS Screen Button Off, keep a tilt on MADS: with neither,
+   MADS has no button, so the next drive forces Steering Mode on Brake to Disengage and Unified Engagement Mode on,
+   and turning a button back on does not restore your previous MADS settings.
 4. The settings are read at car-init, so they take effect on the **next ignition / drive cycle**.
 5. On the comma 4, optionally turn on **vtb hud** (Settings → tesla, or sunnylink): on drives with cooperative
    steering enabled, a small onroad readout shows the inertia-comp mode, J, fit progress and the MADS finger minimum.
