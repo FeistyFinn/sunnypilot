@@ -56,7 +56,7 @@ except ModuleNotFoundError:
 import numpy as np
 
 from openpilot.tools.sunnypilot.vtb import device_profile, event_names, logio
-from openpilot.tools.sunnypilot.vtb.vtb_constants import DEFAULT_DEVICE_TYPE, device_hw
+from openpilot.tools.sunnypilot.vtb.vtb_constants import DEFAULT_DEVICE_TYPE, ONROAD_START_WINDOW_S, device_hw
 
 # Log file preference per segment: rlog (full, carries modelV2) first, else qlog (24x smaller, no
 # modelV2 — pulled over LTE for a device-health-only refresh; model-loop timing then reads as '-').
@@ -85,7 +85,8 @@ MODEL_CORE = 7               # modeld's realtime core
 DM_HZ = 20.0                 # driverStateV2's rate (cereal services)
 DM_HZ_MIN = 18.0             # a route below this rate is an anomaly
 DM_GAP_MAX_MS = 250.0        # ...as is any gap longer than this (5 frames), outside segment 0's start window
-DM_START_WINDOW_S = 10.0     # segment 0's first seconds of driver monitoring: its onroad start-up, reported on its own
+DM_START_WINDOW_S = ONROAD_START_WINDOW_S   # segment 0's first seconds: driver monitoring's onroad start-up, apart
+DM_START_GAP_MAX_MS = 1000.0  # its one gap is 408-441 ms on every drive: a start gap longer than this is a real outage
 
 # the deviceState series columns we extract + persist (name -> npz dtype)
 _DS_COLS = {
@@ -348,7 +349,8 @@ def _dm_cadence(ok):
   segment, so a segment that was never pulled is not a gap. The gaps starting in segment 0's first DM_START_WINDOW_S
   seconds are left out of the longest gap and reported as the start gap: every drive shows one there (about 400 ms,
   about 3 s in, as driver monitoring comes up onroad), so counting it would flag every route and hide a real mid-drive
-  gap. The rate counts every frame. NaN when no rlog segment logged two frames; the start gap is NaN without segment 0."""
+  gap; build_report flags a start gap only past DM_START_GAP_MAX_MS (a real outage). The rate counts every frame. NaN
+  when no rlog segment logged two frames; the start gap is NaN without segment 0."""
   n = 0
   span = 0.0
   gap = start_gap = float("nan")
@@ -568,6 +570,10 @@ def build_report(summaries, cold):
       anomalies.append(f"{s['route']} ({d}): driver monitoring at {_fmt(s['dm_hz'], ' Hz')} < {DM_HZ_MIN:.0f} Hz")
     if np.isfinite(s["dm_max_gap_ms"]) and s["dm_max_gap_ms"] > DM_GAP_MAX_MS:
       anomalies.append(f"{s['route']} ({d}): driver monitoring gap {_fmt(s['dm_max_gap_ms'], ' ms', 0)} > {DM_GAP_MAX_MS:.0f} ms")
+    start_gap = s.get("dm_start_gap_ms", float("nan"))
+    if np.isfinite(start_gap) and start_gap > DM_START_GAP_MAX_MS:
+      anomalies.append(f"{s['route']} ({d}): driver monitoring start gap {_fmt(start_gap, ' ms', 0)} > " +
+                       f"{DM_START_GAP_MAX_MS:.0f} ms (segment 0's first {DM_START_WINDOW_S:.0f} s)")
 
   # never pool worst-case thermals across device types: each hardware has its own bands
   groups: dict[str, list] = {}
@@ -666,7 +672,10 @@ def build_note(rep):
            "**peak** column (~0.5 s on every route) is the first-frame warmup on drive start, not a live stall.")
   L.append("- **Performance (schema 3):** per-core CPU from `cpuUsagePercent` (core 7 runs modeld); driver monitoring " +
            "cadence from `driverStateV2` (20 Hz nominal; rate and longest gap within each rlog segment -- a qlog keeps " +
-           "1 in 10, so qlog segments are left out); the big model's share of `modelV2` frames, and " +
+           "1 in 10, so qlog segments are left out). The gaps starting in segment 0's first " +
+           f"{DM_START_WINDOW_S:.0f} s (the onroad start-up: one ~400 ms gap on every drive) are left out of the longest " +
+           f"gap and shown as the start gap, flagged only above {DM_START_GAP_MAX_MS:.0f} ms, so the longest gap is not " +
+           "comparable with notes written before that split; the big model's share of `modelV2` frames, and " +
            "`modelExecutionTime` split big/small (a host-linked big model's time includes the link's round trip).")
   L.append("- **Events** are read from `onroadEvents` (and the big model's link loss from `onroadEventsSP`, by its " +
            "logged number), counted as rising edges + seconds-active " +
@@ -695,14 +704,15 @@ def build_note(rep):
              f"{_fmt(s['secs_overheated'])} | {_fmt(s['secs_fan_sat'])} | {_fmt(s['cpu_mean_p95'])} | " +
              f"{_fmt(s['mem_max'])} | {_fmt(s['model_p95_ms'])}/{_fmt(s['model_peak_ms'])} | {notes} |")
   L.append("\n## Per-route performance\n")
-  L.append(f"| Route | DM Hz | DM max gap (ms) | core {MODEL_CORE} p50/p95 % | big model % | model small p50/p99 (ms) | " +
-           "model big p50/p99 (ms) | frame drop p95/max % |")
-  L.append("|---|---|---|---|---|---|---|---|")
+  L.append(f"| Route | DM Hz | DM max gap (ms) | DM start gap (ms) | core {MODEL_CORE} p50/p95 % | big model % | " +
+           "model small p50/p99 (ms) | model big p50/p99 (ms) | frame drop p95/max % |")
+  L.append("|---|---|---|---|---|---|---|---|---|")
   for s in rep["summaries"]:
     if s.get("empty"):
       continue
     big = s["big_share"] * 100 if np.isfinite(s["big_share"]) else float("nan")
     L.append(f"| {s['route']} | {_fmt(s['dm_hz'])} | {_fmt(s['dm_max_gap_ms'], nd=0)} | " +
+             f"{_fmt(s.get('dm_start_gap_ms', float('nan')), nd=0)} | " +
              f"{_fmt(s['cpu7_p50'], nd=0)}/{_fmt(s['cpu7_p95'], nd=0)} | {_fmt(big, nd=0)} | " +
              f"{_fmt(s['model_small_p50_ms'])}/{_fmt(s['model_small_p99_ms'])} | " +
              f"{_fmt(s['model_big_p50_ms'])}/{_fmt(s['model_big_p99_ms'])} | " +

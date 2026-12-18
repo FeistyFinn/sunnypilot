@@ -197,7 +197,9 @@ class TestDeviceHealthPerformance(OpenpilotTestCase):
     self.assertTrue(rep["by_device"]["mici"]["any_big"])
     note = dh.build_note(rep)
     assert "## Per-route performance" in note
-    assert "| vtbhlt06--0123456789 | 19.8 | 200 | 40/57 | 50 | 20.0/20.0 | 45.0/45.0 | 0.0/1.0 |" in note, note
+    assert "| DM max gap (ms) | DM start gap (ms) |" in note, note
+    assert "| vtbhlt06--0123456789 | 19.8 | 200 | 50 | 40/57 | 50 | 20.0/20.0 | 45.0/45.0 | 0.0/1.0 |" in note, note
+    assert "shown as the start gap" in note, note                  # the method says segment 0's start is set apart
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
       dh.print_terminal(rep)
@@ -211,22 +213,22 @@ class TestDeviceHealthPerformance(OpenpilotTestCase):
     assert not [a for a in rep["anomalies"] if "driver monitoring" in a]
 
 
-def _dm_segment(tmp_path, name, seg, hole_at_s) -> str:
-  """20 s of driverStateV2 at 20 Hz in segment `seg`, with one 400 ms gap (7 frames missing) starting at hole_at_s, and
-  deviceState at 2 Hz"""
+def _dm_segment(tmp_path, name, seg, hole_at_s, hole_frames=7, seconds=20) -> str:
+  """`seconds` of driverStateV2 at 20 Hz in segment `seg`, with one gap of hole_frames missing frames (7: 400 ms) starting
+  at hole_at_s, and deviceState at 2 Hz"""
   init = messaging.new_message("initData")
   init.logMonoTime = 0
   init.initData.deviceType = "mici"
   msgs = [init]
-  for i in range(40):
+  for i in range(seconds * 2):
     m = messaging.new_message("deviceState")
     m.logMonoTime = int((i + 1) * 0.5e9)
     m.deviceState.started = True
     m.deviceState.maxTempC = 60.0
     msgs.append(m)
   i0 = round(hole_at_s / 0.05)
-  for i in range(400):
-    if i0 < i < i0 + 8:
+  for i in range(seconds * 20):
+    if i0 < i < i0 + hole_frames + 1:
       continue
     m = messaging.new_message("driverStateV2")
     m.logMonoTime = int(i * 0.05e9) + 1
@@ -270,6 +272,17 @@ class TestDeviceHealthDmStartGap(OpenpilotTestCase):
     self.assertAlmostEqual(s["dm_max_gap_ms"], 400.0, places=1)
     self.assertAlmostEqual(s["dm_start_gap_ms"], 50.0, places=1)
     assert "driver monitoring gap 400 ms" in "\n".join(self._dm_anomalies(s))
+
+  def test_a_long_start_gap_is_a_dm_outage(self, tmp_path):
+    # a 5 s gap in segment 0's start window is no start-up transient (408-441 ms on every drive): driver monitoring was
+    # out. Over a minute the rate stays above DM_HZ_MIN, so only the start-gap bound sees it
+    s = _summary(_dm_segment(tmp_path, "vtbhlt12--0123456789", 0, 2.0, hole_frames=99, seconds=60))
+    self.assertGreater(s["dm_hz"], dh.DM_HZ_MIN)
+    self.assertAlmostEqual(s["dm_start_gap_ms"], 5000.0, places=1)
+    self.assertAlmostEqual(s["dm_max_gap_ms"], 50.0, places=1)
+    anomalies = self._dm_anomalies(s)
+    self.assertEqual(len(anomalies), 1, anomalies)
+    assert "driver monitoring start gap 5000 ms > 1000 ms (segment 0's first 10 s)" in anomalies[0], anomalies
 
   def test_a_gap_crossing_the_window_edge_is_a_start_gap(self, tmp_path):
     # starts inside the window (9.8 s), ends after it: still the start-up, so it is the start gap
