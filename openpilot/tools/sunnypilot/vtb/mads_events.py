@@ -59,9 +59,11 @@ def _recent(t: float, rise: float | None) -> bool:
 
 class LkasSourceAttributor:
   """Which MADS button raised an lkas event: `screen` (the multi-finger gesture), `tilt` (a right scroll-wheel tilt
-  mapped to MADS), `screen+tilt` (both rose in the window; carstate_ext raises one event then) or `unknown` (neither
-  rose: no vehicle-bus CAN was logged, e.g. a qlog). A button is the source when its level ROSE within
-  SOURCE_WINDOW_S before the event: the level the panda's MADS button follows, and carstate_ext raises an lkas event
+  mapped to MADS), `screen+tilt` (both rose in the window; carstate_ext raises one event then) or `unknown` (no MADS
+  button rose in the SOURCE_WINDOW_S before it). `unknown` is expected in a live watch, which never reads the raw CAN,
+  and without vehicle-bus CAN (a qlog). On a pulled rlog, which logs every CAN frame, it is an lkas with no visible
+  button edge (card lagging past the window, or an lkas from outside carstate_ext): look at it. A button is the source
+  when its level ROSE within SOURCE_WINDOW_S before the event: the level the panda's MADS button follows, and carstate_ext raises an lkas event
   only in an update where one rose. configure() takes CarParamsSP.flags (the finger minimum and the clicks mapped to
   MADS); before it, any finger minimum and both clicks count (a 3-finger level can rise long before the 5-finger one
   that fired). Flags from before the tilt existed map no click, so a tilt never takes the credit on those drives."""
