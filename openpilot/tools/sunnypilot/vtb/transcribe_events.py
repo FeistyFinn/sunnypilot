@@ -26,8 +26,10 @@ Events (one JSON object per line, in timeline order):
   mads_lkas                                    -- each carState with lkas presses (`n`) and the MADS button behind
                                                   them, `source`: screen (the multi-finger gesture), tilt (a right
                                                   scroll-wheel tilt mapped to MADS), screen+tilt (both rose at once) or
-                                                  unknown (no vehicle-bus CAN), named from the raw CAN just before it
-                                                  (mads_events.LkasSourceAttributor)
+                                                  unknown (no MADS button rose in the 0.1 s before it), named from the
+                                                  raw CAN just before it (mads_events.LkasSourceAttributor). These rlogs
+                                                  log every CAN frame, so unknown here is an lkas with no visible button
+                                                  edge (card lag, or an lkas from outside carstate_ext): look at it
   engage, disengage                            -- selfdriveState.active edges (openpilot's own engagement)
   mads_engage, mads_disengage                  -- selfdriveStateSP.mads.active edges: under MADS lateral follows
                                                   these, so a tap / brake / torque / soft-disable drop of MADS-only

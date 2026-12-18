@@ -12,7 +12,9 @@ Two analysis monitors:
              timer (an lkas buttonEvent / carControl.latActive rising -> panda controlsAllowedLateral;
              healthy < ~0.1 s) and a LOUD controlsMismatchLateral ("storm") flag. A replay also names the
              MADS button behind each lkas tap from the raw vehicle-bus CAN (lkas_src: screen = the
-             multi-finger gesture, tilt = a right scroll-wheel tilt mapped to MADS; unknown live).
+             multi-finger gesture, tilt = a right scroll-wheel tilt mapped to MADS; unknown = no button rose
+             just before it: always so live, which never reads the raw CAN, but on a replayed rlog an lkas
+             with no visible button edge -- look at it).
   --inertia  VTB inertia-comp fit-readiness monitor. Mirrors the on-device FIT meter (qualifying hands-off
              high-alpha samples toward its 200-sample "ready" floor -- the meter's floor, not a fit gate: the
              offline fit_steer_inertia estimator has no sample-count gate and labels its result DATA-INFORMED or
