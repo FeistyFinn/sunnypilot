@@ -253,6 +253,16 @@ class TestCheckVtbInvariants(unittest.TestCase):
         self.assertOnly("MADS divergence", f"{rel} no longer has")
         _replace(self.root, rel, new, old)
 
+  def test_vtb_panda_tests_dropped(self):
+    # the tilt's panda tests live in a VTB-only module (a pin alone would pass once the file is gone), and the 0x118
+    # gas RX test sits in upstream's test_tesla.py base class
+    os.remove(os.path.join(self.root, inv.TESLA_VTB_TESTS))
+    fails = self.failures()
+    self.assertEqual(fails, {"MADS divergence": [f"divergence: {inv.TESLA_VTB_TESTS} is missing"]})
+    _good_tree(self.root)
+    _replace(self.root, inv.TESLA_TESTS, "def test_gas_pedal_rx_checked(", "def test_gas_pedal(")
+    self.assertOnly("MADS divergence", f"{inv.TESLA_TESTS} no longer has `def test_gas_pedal_rx_checked(`")
+
   def test_upstream_eq_test_taken(self):
     _replace(self.root, inv.TESLA_TESTS, "def test_mads_screen_button_finger_count_ge_match(",
              "def test_mads_screen_button_finger_count_match(self):\n  pass\ndef test_mads_screen_button_finger_count_ge_match(")
