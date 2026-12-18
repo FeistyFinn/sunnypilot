@@ -132,7 +132,9 @@ class RouteEval:
     self.onroad_events = Counter()      # heartbeat/comm events, controlsMismatch less the two set apart below
     self.mismatch_start = 0             # controlsMismatch in segment 0's first ONROAD_START_WINDOW_S: the start transient
     self.mismatch_rx = 0                # ...after it, while a panda reported a failed RX check
-    self._in_seg0 = False               # feeding segment 0 (begin_segment)
+    self.mismatch_rx_segs: set = set()  # ...in which segments (None: unknown index)
+    self._seg_no = None                 # the segment being fed (begin_segment)
+    self._in_seg0 = False               # feeding segment 0
     self._seg0_t0 = None                # its first logMonoTime
     self.onroad_events_sp = Counter()
     self.dur_s = 0.0
@@ -142,6 +144,7 @@ class RouteEval:
   def begin_segment(self, seg_no: int | None) -> None:
     """Called before each segment's messages (None: the index is unknown). Segment 0's first message starts the
     onroad start window; a route whose segment 0 is not local has none."""
+    self._seg_no = seg_no
     self._in_seg0 = seg_no == 0
 
   def _in_start_window(self, mono: float) -> bool:
@@ -246,6 +249,7 @@ class RouteEval:
           self.mismatch_start += 1          # the onroad start-up transient (the RX checks settling), pre-existing
         elif nm == "controlsMismatch" and self.rx_invalid:
           self.mismatch_rx += 1             # a panda RX check failed: not the heartbeat
+          self.mismatch_rx_segs.add(self._seg_no)
         elif nm in HEARTBEAT_EVENTS:
           self.onroad_events[nm] += 1
 
@@ -444,10 +448,11 @@ class RouteEval:
 
     # panda RX checks: a failed one is a FULL disable (exit_controls), whichever message it was
     if self.mismatch_rx:
-      v_rx = (f"CHECK — {self.mismatch_rx} controlsMismatch message(s) after the start window while a panda reported a "
-              + "failed RX check (safetyRxChecksInvalid: a checked message lagged over 1 s or failed its checksum/counter "
-              + "-- 0x3C2 while a tilt is on MADS, 0x118, or another in the Tesla RX table), a FULL disable: find the "
-              + "culprit in the raw CAN before changing any mapping")
+      segs = ", ".join("?" if n is None else str(n) for n in sorted(self.mismatch_rx_segs, key=lambda n: -1 if n is None else n))
+      v_rx = (f"CHECK — {self.mismatch_rx} controlsMismatch message(s) after the start window (segment {segs}) while a panda "
+              + "reported a failed RX check (safetyRxChecksInvalid: a checked message lagged over 1 s or failed its "
+              + "checksum/counter -- 0x3C2 while a tilt is on MADS, 0x118, or another in the Tesla RX table; a FULL "
+              + "disable when engaged): find the culprit in the raw CAN before changing any mapping")
     elif self.mismatch_start:
       v_rx = (f"OK — only the start transient: {self.mismatch_start} controlsMismatch message(s) in segment 0's first "
               + f"{ONROAD_START_WINDOW_S:.0f} s (the RX checks settling at onroad start-up, pre-existing)")
