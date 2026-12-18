@@ -222,7 +222,7 @@ integrator freezes during the press and resumes on lift-off. Longitudinal accel 
 0.0 m/s²) and reverse-prevention are still enforced. Steering blends, gas blends; **brake still
 disengages.**
 
-**What changed vs upstream, and why it's safe.** The VTB delta's `opendbc/safety/` surface has four
+**What changed vs upstream, and why it's safe.** The VTB delta's `opendbc/safety/` surface has three
 independent parts, each defensible on its own:
 
 1. **Torsion-bar disengage (added).** The `|torsion_bar_torque| > 5.0 Nm` trigger above is a *new*
@@ -240,14 +240,17 @@ independent parts, each defensible on its own:
    stock-steering detection broadened from `== LANE_KEEP_ASSIST` to `!= NONE`) so Autopilot-enabled /
    autopark states don't spuriously disengage. It loosens no bound. *(Contributed by Amy Jeanes; lands as
    its own PR.)*
-4. **Gas-override RX swap.** Removed the dedicated `DI_systemStatus` (0x118) RX-check that read a
-   multi-bit pedal magnitude, replacing it with a single `DI_accelPedalPressed` bit on the
-   already-RX-checked `DI_speed` (0x257): one fewer independent RX-checked message and one fewer signal to
-   validate, with a binary pressed/not-pressed flag that's less ambiguous than a magnitude+threshold (the
-   gas-override gate is a one-time init flag, so a boolean suffices). *(Ships with the separate
-   gas-override feature.)*
+**The gas pedal is upstream's signal (a reverted swap).** An earlier VTB revision read gas pressed from a
+single `DI_accelPedalPressed` bit on `DI_speed` (0x257) and dropped the `DI_systemStatus` (0x118) RX
+check. On a Model 3 that bit stays set with the pedal at zero travel (for two minutes at a time), so
+openpilot saw a gas override the driver never made: under openpilot longitudinal it froze the long
+controller's integrator and let a brake tap end MADS as if both pedals were pressed. The swap is
+reverted: openpilot and the panda both read `DI_accelPedalPos > 0` from `DI_systemStatus` again, and
+0x118 is RX checked in every Tesla RX table, exactly as upstream. A cross-layer test feeds openpilot's
+car state and the panda the same recorded frames and requires both to read pressed exactly while the
+pedal has travel.
 
-The Tesla safety suite (`test_tesla.py`) is the gate for all four and stays green (353 passed / 234
+The Tesla safety suite (`test_tesla.py`) is the gate for all three and stays green (353 passed / 234
 subtests as of this writing; boundary cases in `test_steering_wheel_torque_disengage` and
 `test_autopark_summon_while_enabled` / `test_autopark_summon_behavior`).
 
