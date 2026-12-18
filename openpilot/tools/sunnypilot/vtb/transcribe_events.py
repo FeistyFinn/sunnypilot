@@ -21,7 +21,13 @@ It REUSES the existing event detectors rather than reinventing rlog decoding:
     analyze_shadow prints, computed in the same single pass.
 
 Events (one JSON object per line, in timeline order):
-  mads_grant, mads_grant_timeout, mads_storm   -- finger-count health
+  mads_grant, mads_grant_timeout, mads_storm   -- MADS button health; a grant / timeout of an lkas request carries the
+                                                  request's `source` (below), a latActive one None
+  mads_lkas                                    -- each carState with lkas presses (`n`) and the MADS button behind
+                                                  them, `source`: screen (the multi-finger gesture), tilt (a right
+                                                  scroll-wheel tilt mapped to MADS), screen+tilt (both rose at once) or
+                                                  unknown (no vehicle-bus CAN), named from the raw CAN just before it
+                                                  (mads_events.LkasSourceAttributor)
   engage, disengage                            -- selfdriveState.active edges (openpilot's own engagement)
   mads_engage, mads_disengage                  -- selfdriveStateSP.mads.active edges: under MADS lateral follows
                                                   these, so a tap / brake / torque / soft-disable drop of MADS-only
@@ -100,14 +106,17 @@ import numpy as np
 
 from openpilot.tools.lib.logreader import LogReader
 from openpilot.tools.sunnypilot.vtb import event_names, logio
-from openpilot.tools.sunnypilot.vtb.mads_events import MadsEventDetector, MADS_SERVICES
+from openpilot.tools.sunnypilot.vtb.mads_events import LkasSourceAttributor, MadsEventDetector, MADS_SERVICES, SOURCE_ADDRS
 from openpilot.tools.sunnypilot.vtb.live_watch import vtb_sample_qualifies, resolve_replay
 from openpilot.tools.sunnypilot.vtb.vtb_constants import DEADZONE_NM, FF_ON_NM, FF_OFF_NM, GUARD_EPS
 
 EXIT_NOT_OFFROAD = 3  # the comma stopped being confirmed offroad mid-run (the rest was NOT transcribed)
-SCHEMA_VERSION = 4   # events.jsonl sidecar schema (independent of logio's signals.npz schema); 2 = + provenance;
+SCHEMA_VERSION = 5   # events.jsonl sidecar schema (independent of logio's signals.npz schema); 2 = + provenance;
                      # 3 = + mads_engage/mads_disengage, segment_summary t from the segment's own first message;
-                     # 4 = + big_model_* / sp_events / alert, summary model{} / dm{} / big_model{}, meta big_model
+                     # 4 = + big_model_* / sp_events / alert, summary model{} / dm{} / big_model{}, meta big_model;
+                     # 5 = + mads_lkas (the MADS button behind each lkas tap: the screen gesture or a scroll-wheel
+                     #     tilt), `source` on mads_grant / mads_grant_timeout, summary mads.lkas_sources. Additive: a
+                     #     schema-4 sidecar lacks them and reads as "not attributed", never as zero taps
 _MADS = set(MADS_SERVICES)
 # selfdrived publishes selfdriveState, onroadEvents?, selfdriveStateSP, onroadEventsSP? in that order every step, and
 # sends an event list only when it changes (or on a 1 Hz tick), each list being the FULL active set. So a MADS edge's
@@ -220,6 +229,7 @@ def transcribe_route(route: str, force: bool = False, device: str | None = None,
   dev_name = logio.device_of(paths[0])
 
   det = MadsEventDetector()              # persists across the route's segments
+  lkas_source = LkasSourceAttributor()   # the MADS button behind each lkas tap, from the vehicle-bus CAN (persists)
   seen: set[str] = set()                 # MADS all-alive gate (mirrors run_replay's all(alive) guard)
   prev_active = prev_coop = None         # selfdriveState.active / coopActive edge state (persist)
   prev_mads = None                       # selfdriveStateSP.mads.active edge state (persist)
@@ -294,11 +304,13 @@ def transcribe_route(route: str, force: bool = False, device: str | None = None,
       ff_on = prev_guard = False
       prev_big = watch_native = watch_sp = prev_sp_raw = prev_alert = None
       watch_since.clear()
+      lkas_source.reset()
     prev_seg_no = seg_no
     events: list[dict] = []
     seg_mono0 = None
     n = ncoop = nshadow = ncomp = nnudge = nqual = 0
     g_viol = g_checked = seg_lkas = 0
+    seg_lkas_sources: dict[str, int] = {}
     tauI_nudge: list[float] = []
     alpha_nudge: list[float] = []
     j_used: set[float] = set()
@@ -326,6 +338,13 @@ def transcribe_route(route: str, force: bool = False, device: str | None = None,
         last_spress = bool(cs.steeringPressed)
         last_storque = float(cs.steeringTorque)
         last_brake = bool(cs.brakePressed)
+      # the MADS buttons' raw frames and the car start's flags, for the lkas source (cheap: two addresses)
+      elif w == "can":
+        for c in msg.can:
+          if c.address in SOURCE_ADDRS:
+            lkas_source.on_frame(t, c.address, c.src, bytes(c.dat))
+      elif w == "carParamsSP":
+        lkas_source.configure(int(msg.carParamsSP.flags))
 
       # --- MADS state machine (gated on all 5 MADS services alive, exactly like live_watch) ---
       if w in _MADS:
@@ -339,8 +358,12 @@ def transcribe_route(route: str, force: bool = False, device: str | None = None,
             det.on_lat_active(t, bool(msg.carControl.latActive))
           elif w == "carState":
             np_lkas = sum(1 for b in msg.carState.buttonEvents if str(b.type) == "lkas" and b.pressed)
-            det.on_lkas(t, np_lkas)
-            seg_lkas += np_lkas
+            if np_lkas:
+              src = lkas_source.source(t)
+              det.on_lkas(t, np_lkas, src)
+              seg_lkas += np_lkas
+              seg_lkas_sources[src] = seg_lkas_sources.get(src, 0) + np_lkas
+              events.append({"event": "mads_lkas", "t": round(t, 3), "mono": mono, "n": np_lkas, "source": src})
           elif w == "onroadEventsSP":
             storm = next((e for e in msg.onroadEventsSP.events
                           if event_names.sp_name(event_names.raw_of(e.name)) == "controlsMismatchLateral"), None)
@@ -491,7 +514,7 @@ def transcribe_route(route: str, force: bool = False, device: str | None = None,
                "tauI_nudge_nm": _pcts(tauI_nudge), "alpha_nudge": _pcts(alpha_nudge),
                "guard_violations": g_viol, "guard_checked": g_checked,
                "j_used": sorted(j_used),
-               "mads": {**seg_mads, "lkas_taps": seg_lkas},
+               "mads": {**seg_mads, "lkas_taps": seg_lkas, "lkas_sources": dict(sorted(seg_lkas_sources.items()))},
                "model": _model_summary(n_model, n_big, ms_big, ms_small, drop),
                "dm": _dm_summary(dm_mono),
                "big_model": {ev: seg_big.get(ev, 0) for ev in (*WATCH_NATIVE.values(), *WATCH_SP.values())}}

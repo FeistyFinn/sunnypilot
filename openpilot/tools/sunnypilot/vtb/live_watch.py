@@ -8,9 +8,11 @@ See the LICENSE.md file in the root directory for more details.
 VTB cereal watcher for in-car MADS / inertia-comp testing -- compact, line-buffered, parseable.
 
 Two analysis monitors:
-  --mads     MADS finger-count desync monitor. Mirrors storm_state_dump.py columns + a grant-latency
+  --mads     MADS button desync monitor. Mirrors storm_state_dump.py columns + a grant-latency
              timer (an lkas buttonEvent / carControl.latActive rising -> panda controlsAllowedLateral;
-             healthy < ~0.1 s) and a LOUD controlsMismatchLateral ("storm") flag.
+             healthy < ~0.1 s) and a LOUD controlsMismatchLateral ("storm") flag. A replay also names the
+             MADS button behind each lkas tap from the raw vehicle-bus CAN (lkas_src: screen = the
+             multi-finger gesture, tilt = a right scroll-wheel tilt mapped to MADS; unknown live).
   --inertia  VTB inertia-comp fit-readiness monitor. Mirrors the on-device FIT meter (qualifying hands-off
              high-alpha samples toward its 200-sample "ready" floor -- the meter's floor, not a fit gate: the
              offline fit_steer_inertia estimator has no sample-count gate and labels its result DATA-INFORMED or
@@ -51,7 +53,7 @@ except ModuleNotFoundError:
   sys.modules["openpilot"] = _pkg
 
 # cereal.messaging is imported lazily inside run_live() so --replay works without a live msgq env.
-from openpilot.tools.sunnypilot.vtb.mads_events import MadsEventDetector, MADS_SERVICES
+from openpilot.tools.sunnypilot.vtb.mads_events import LkasSourceAttributor, MadsEventDetector, MADS_SERVICES, SOURCE_ADDRS
 from openpilot.tools.sunnypilot.vtb import logio
 from openpilot.tools.sunnypilot.vtb.vtb_constants import ALPHA_FLOOR, DEADZONE_NM, VTB_FIT_SAMPLES, VTB_FF_LIMIT
 
@@ -96,6 +98,11 @@ def _fv(v) -> str:
   return f"{v:4.1f}" if v is not None else " n/a"
 
 
+def _request(ev: dict) -> str:
+  """A grant / timeout's request: latActive, or lkas with its MADS button (lkas/screen, lkas/tilt, ...)"""
+  return f"{ev['kind']}/{ev['source']}" if ev.get("source") else ev["kind"]
+
+
 class Monitor:
   SERVICES: list[str] = []
 
@@ -126,18 +133,30 @@ class MadsMonitor(Monitor):
   def __init__(self, tag: str = ""):
     super().__init__(tag)
     self.det = MadsEventDetector()          # grant/storm/timeout logic, shared with transcribe_events.py
+    # the MADS button behind each lkas event, from the raw CAN: fed by the replay only (on_raw), so live it is "unknown"
+    self.lkas_source = LkasSourceAttributor()
     # display-only cached state (mirror storm_state_dump.py); the event logic lives in self.det
     self.lat_active = self.enabled_cc = None
     self.ss_en = self.ss_act = None
     self.sft = self.sfp = self.veg = self.spress = None
     self.last_key = None
 
+  def on_raw(self, w: str, msg, t: float) -> None:
+    """Replay only: every logged message, before the subscribed ones reach update(). The vehicle-bus frames and the car
+    start's flags name the MADS button behind each lkas event (a live watcher never subscribes to the raw CAN)."""
+    if w == "can":
+      for c in msg.can:
+        if c.address in SOURCE_ADDRS:
+          self.lkas_source.on_frame(t, c.address, c.src, bytes(c.dat))
+    elif w == "carParamsSP":
+      self.lkas_source.configure(int(msg.carParamsSP.flags))
+
   def update(self, sm, t: float) -> None:
     d = self.det
     if sm.updated['pandaStates']:
       ps = [(str(p.safetyModel), p.controlsAllowed, p.controlsAllowedLateral) for p in sm['pandaStates']]
       for ev in d.on_panda(t, ps):
-        emit(t, self.tag, f"GRANT  lat={ev['lat']:.3f}s {'OK' if ev['ok'] else 'SLOW'}  ({ev['kind']}->pLat)")
+        emit(t, self.tag, f"GRANT  lat={ev['lat']:.3f}s {'OK' if ev['ok'] else 'SLOW'}  ({_request(ev)}->pLat)")
 
     if sm.updated['carControl']:
       self.lat_active, self.enabled_cc = sm['carControl'].latActive, sm['carControl'].enabled
@@ -152,7 +171,7 @@ class MadsMonitor(Monitor):
       self.sft, self.sfp = cs.steerFaultTemporary, cs.steerFaultPermanent
       self.veg, self.spress = cs.vEgo, cs.steeringPressed
       btxt = "".join(f" BTN:{b.type}:{int(b.pressed)}" for b in cs.buttonEvents)
-      d.on_lkas(t, sum(1 for b in cs.buttonEvents if str(b.type) == "lkas" and b.pressed))
+      d.on_lkas(t, sum(1 for b in cs.buttonEvents if str(b.type) == "lkas" and b.pressed), self.lkas_source.source(t))
 
     if sm.updated['onroadEventsSP']:
       storm = next((e for e in sm['onroadEventsSP'].events if str(e.name) == "controlsMismatchLateral"), None)
@@ -162,7 +181,7 @@ class MadsMonitor(Monitor):
     # grant timeout: abandon the cycle so a later grant can't report a stale latency and the next
     # request edge re-arms cleanly. Checked every tick (mirrors the original block placement).
     for ev in d.tick(t):
-      emit(t, self.tag, f"GRANT-TIMEOUT  no pLat {ev['elapsed']:.2f}s after {ev['kind']} request  <-- WATCH")
+      emit(t, self.tag, f"GRANT-TIMEOUT  no pLat {ev['elapsed']:.2f}s after {_request(ev)} request  <-- WATCH")
 
     key = (d.cal, d.pal, self.lat_active, self.enabled_cc, self.ss_en, self.ss_act, self.sft, self.sfp, self.spress)
     if self.verbose and (key != self.last_key or btxt):
@@ -179,8 +198,10 @@ class MadsMonitor(Monitor):
       verdict = f"NO DATA ({self.no_data_reason or 'MADS services never all alive'})"
     else:
       verdict = "CLEAN" if (s['storms'] == 0 and s['timeouts'] == 0) else "CHECK FAILURES"
+    # lkas_src: the MADS button behind the taps (screen = the multi-finger gesture, tilt = a right scroll-wheel tilt)
+    src = ",".join(f"{k}:{v}" for k, v in s['lkas_sources'].items()) or "none"
     return (f"MADS lkas_taps={s['lkas_taps']} grants_ok={s['grants_ok']} grants_slow={s['grants_slow']} " +
-            f"timeouts={s['timeouts']} storms={s['storms']} max_lat={s['max_lat']:.3f}s -> {verdict}")
+            f"timeouts={s['timeouts']} storms={s['storms']} max_lat={s['max_lat']:.3f}s lkas_src={src} -> {verdict}")
 
 
 class InertiaMonitor(Monitor):
@@ -253,9 +274,10 @@ class ReplaySubMaster:
   from logMonoTime. Retains the latest Event per service (_keepalive) so cached capnp readers stay valid
   across segment boundaries (LogReader frees a segment's events once it advances)."""
 
-  def __init__(self, services: list[str], paths: list[str]):
+  def __init__(self, services: list[str], paths: list[str], raw_hooks=()):
     from openpilot.tools.lib.logreader import LogReader
     self.services = list(services)
+    self.raw_hooks = list(raw_hooks)   # (which, msg, t) for EVERY logged message, subscribed or not, in log order
     self._data: dict = dict.fromkeys(self.services)
     self._keepalive: dict = {}
     self.updated = dict.fromkeys(self.services, False)
@@ -286,6 +308,8 @@ class ReplaySubMaster:
       self.seen.add(w)
       if w == "initData" and self.init_fields is None:
         self.init_fields = logio._init_fields(msg.initData)
+      for hook in self.raw_hooks:
+        hook(w, msg, self.t)
       if w in self._data:
         self._keepalive[w] = msg              # keep the Event alive so _data[w]'s buffer survives
         self._data[w] = getattr(msg, w)
@@ -324,7 +348,7 @@ def run_replay(args, monitors: list[Monitor], services: list[str]) -> int:
   for m in monitors:
     m.verbose = False                          # notable events + summary only (full routes are long)
   emit(0.0, "", f"replay {args.replay}: {len(paths)} seg(s), services={services}")
-  sm = ReplaySubMaster(services, paths)
+  sm = ReplaySubMaster(services, paths, raw_hooks=[m.on_raw for m in monitors if isinstance(m, MadsMonitor)])
   while True:
     sm.update()
     if sm.done:

@@ -17,6 +17,7 @@ import pathlib
 import tempfile
 from unittest import mock
 
+from opendbc.sunnypilot.car.tesla.values import TeslaFlagsSP
 from openpilot.cereal import messaging
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.tools.lib.logreader import save_log
@@ -35,8 +36,31 @@ def _ns(sec: float) -> int:
   return int(round(sec * 1e9))
 
 
-def _route(tmp_path, name: str, fork: bool) -> str:
-  """A 1 s synthetic segment: initData + the stock MADS inputs, plus onroadEventsSP/carStateSP iff fork."""
+def _extra(sec: float, kind: str, value):
+  """carParamsSP flags, a CAN batch on the vehicle bus, an lkas tap, or a panda granting / revoking lateral"""
+  if kind == "carParamsSP":
+    m = messaging.new_message("carParamsSP")
+    m.carParamsSP.flags = value
+  elif kind == "can":
+    m = messaging.new_message("can", len(value))
+    for i, (addr, dat) in enumerate(value):
+      m.can[i].address, m.can[i].dat, m.can[i].src = addr, dat, 1
+  elif kind == "lkas":
+    m = messaging.new_message("carState")
+    events = m.carState.init("buttonEvents", 2)
+    for be, pressed in zip(events, (True, False), strict=True):
+      be.type, be.pressed = "lkas", pressed
+  else:
+    m = messaging.new_message("pandaStates", 1)
+    m.pandaStates[0].safetyModel = "tesla"
+    m.pandaStates[0].controlsAllowedLateral = kind == "grant"
+  m.logMonoTime = _ns(sec)
+  return m
+
+
+def _route(tmp_path, name: str, fork: bool, extra=()) -> str:
+  """A 1 s synthetic segment: initData + the stock MADS inputs, plus onroadEventsSP/carStateSP iff fork, plus `extra`
+  (sec, kind, value) messages after it (_extra)."""
   init = messaging.new_message("initData")
   init.logMonoTime = 0
   init.initData.deviceType = "mici"
@@ -57,6 +81,7 @@ def _route(tmp_path, name: str, fork: bool) -> str:
     for k, m in enumerate(batch):
       m.logMonoTime = _ns(t + k * 0.001)
       msgs.append(m)
+  msgs += [_extra(*e) for e in extra]
   seg = os.path.join(str(tmp_path), f"{name}--0")
   os.makedirs(seg, exist_ok=True)
   save_log(os.path.join(seg, "rlog.zst"), [m.as_reader() for m in msgs])
@@ -88,6 +113,28 @@ class TestMadsVerdict(OpenpilotTestCase):
     summary = _replay_summary(_route(tmp_path, "vtbfrk01--0123456789", fork=True))
     self.assertEqual(len(summary), 1)
     self.assertTrue(summary[0].rstrip().endswith("-> CLEAN"), summary[0])
+    assert "lkas_src=none ->" in summary[0]                 # no taps: the source field is still there
+
+  def test_replay_names_the_mads_button_behind_each_tap(self, tmp_path):
+    # the screen gesture (0x3DF, 5 touch points), then a right scroll-wheel tilt (0x3C2 mux 1, byte 1 0x59) on MADS
+    flags = int(TeslaFlagsSP.HAS_VEHICLE_BUS | TeslaFlagsSP.HAS_SWC_STATUS | TeslaFlagsSP.MADS_SCREEN_BUTTON_5_FINGER |
+                TeslaFlagsSP.TILT_RIGHT_MADS)
+    seg = _route(tmp_path, "vtbsrc01--0123456789", fork=True, extra=[
+      (0.5, "carParamsSP", flags),
+      (1.2, "can", [(0x3DF, bytes([0, 0, 0, 5, 0, 0, 0, 0]))]), (1.203, "lkas", None), (1.25, "grant", None),
+      (1.5, "can", [(0x3DF, bytes(8)), (0x3C2, bytes([0x29, 0x55, 0, 0, 0, 0, 0, 0]))]),
+      (1.7, "revoke", None),
+      (2.0, "can", [(0x3C2, bytes([0x29, 0x59, 0, 0, 0, 0, 0, 0]))]), (2.003, "lkas", None), (2.05, "grant", None)])
+    args = argparse.Namespace(replay=seg, device=None, mads=True, inertia=False, both=False)
+    monitors = live_watch.build_monitors(args)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+      live_watch.run_replay(args, monitors, sorted({s for m in monitors for s in m.SERVICES}))
+    lines = out.getvalue().splitlines()
+    self.assertEqual([ln.split("(")[1] for ln in lines if "GRANT " in ln], ["lkas/screen->pLat)", "lkas/tilt->pLat)"])
+    summary = lines[-1]
+    assert "MADS lkas_taps=2 " in summary, summary
+    assert " lkas_src=screen:1,tilt:1 -> CLEAN" in summary, summary
 
   def test_inertia_no_data_on_stock_route(self, tmp_path):
     summary = _replay_summary(_route(tmp_path, "vtbstk02--0123456789", fork=False), mode="both")
