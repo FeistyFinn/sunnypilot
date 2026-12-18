@@ -111,6 +111,10 @@ TEXT_PINS = (
    "EventName.invalidLkasSetting: { ET.PERMANENT: invalid_lkas_setting_alert, ET.SOFT_DISABLE: invalid_lkas_setting_alert,"),
   ("openpilot/selfdrive/selfdrived/helpers.py",
    "self._long_no_gas_counter = self._long_no_gas_counter + 1 if sm['carControl'].longActive and not CS.gasPressed else 0"),
+  # the device's own HAS_SWC_STATUS capability: without the assignment CAPABILITY_DEFAULTS reports False, and sunnylink's
+  # MADS-limited macros treat a car with a tilt on MADS and the screen button Off as limited (the device does not)
+  ("openpilot/sunnypilot/sunnylink/capabilities.py",
+   'caps["tesla_has_swc_status"] = bool(CP_SP.flags & TeslaFlagsSP.HAS_SWC_STATUS)'),
 )
 
 

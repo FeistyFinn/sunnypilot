@@ -19,10 +19,12 @@ mapping to pin that the settings-page form equals the car start's answer over ev
 TestGetMadsLimitedBrandsDelegates pins that the car start reads the tilt params only with MADS off (where opendbc maps no
 click to MADS, so the flags cannot tell) on a car that has VCLEFT_switchStatus.
 """
+import functools
 import itertools
 import operator
 import os
 import unittest
+from typing import cast
 from unittest import mock
 
 import yaml
@@ -30,9 +32,12 @@ import yaml
 from opendbc.car import structs
 from opendbc.sunnypilot.car.interfaces import _initialize_tesla_scroll_tilt
 from opendbc.sunnypilot.car.tesla.values import MadsScreenButtonType, ScrollTiltFunction, TeslaFlagsSP
+from openpilot.cereal import custom
+from openpilot.common.params import Params
 from openpilot.sunnypilot.mads.helpers import (get_mads_limited_brands, is_mads_limited, tesla_has_swc_status, tesla_has_vehicle_bus,
                                                tesla_tilt_mads, tesla_tilt_mads_at_car_start, tesla_tilt_mads_configured,
                                                tesla_tilt_mads_selected)
+from openpilot.sunnypilot.sunnylink.capabilities import generate_capabilities
 from openpilot.sunnypilot.sunnylink.tools.compile_settings_ui import DEFAULT_SRC, _resolve_refs
 
 # Every input the rules may read. A rule that reads anything else makes test_rules_read_only_swept_inputs fail,
@@ -109,13 +114,37 @@ def _cp_sp(vehicle_bus: bool | None, tilt_flags: int = 0, swc: bool = False):
   return cp_sp
 
 
+class _FakeParams:
+  def __init__(self, values: dict):
+    self._values = values
+
+  def get(self, key, *args, **kwargs):
+    return self._values.get(key)
+
+  def get_bool(self, key, *args, **kwargs):
+    return bool(self._values.get(key, False))
+
+
+@functools.cache
+def _device_caps(vehicle_bus: bool | None, swc: bool) -> tuple[bool, bool]:
+  """(tesla_has_vehicle_bus, tesla_has_swc_status) as the device reports them: capabilities.generate_capabilities fed the
+  CarParamsSPPersistent a car start with those flags writes (none before the car is seen). Hand-built, the sweep would
+  stay green if capabilities.py stopped deriving one of them (CAPABILITY_DEFAULTS reports False)."""
+  values = {}
+  if vehicle_bus is not None:
+    flags = (TeslaFlagsSP.HAS_VEHICLE_BUS if vehicle_bus else 0) | (TeslaFlagsSP.HAS_SWC_STATUS if swc else 0)
+    values["CarParamsSPPersistent"] = custom.CarParamsSP.new_message(flags=int(flags)).to_bytes()
+  caps = generate_capabilities(cast(Params, _FakeParams(values)))
+  return caps["tesla_has_vehicle_bus"], caps["tesla_has_swc_status"]
+
+
 def _cases():
   for brand, vehicle_bus, swc, screen_button, tilt_left, tilt_right in itertools.product(BRANDS, VEHICLE_BUS, SWC_STATUS, SCREEN_BUTTONS,
                                                                                          TILTS, TILTS):
-    # Capabilities exactly as capabilities.py derives them: tesla_has_vehicle_bus and tesla_has_swc_status default to
-    # False until CarParamsSPPersistent exists, then each is its own CP_SP.flags bit; the screen button and the tilts are
-    # the INT params' ordinals.
-    caps = {"brand": brand, "tesla_has_vehicle_bus": vehicle_bus is True, "tesla_has_swc_status": vehicle_bus is not None and swc}
+    # The two flag capabilities from the device's own generator; the brand by hand (bundle-first resolution is
+    # test_screen_button_visibility_parity's), and the screen button and the tilts are the INT params' ordinals.
+    has_vehicle_bus, has_swc_status = _device_caps(vehicle_bus, swc)
+    caps = {"brand": brand, "tesla_has_vehicle_bus": has_vehicle_bus, "tesla_has_swc_status": has_swc_status}
     params = {"TeslaMadsScreenButton": int(screen_button), "TeslaRightScrollTiltLeft": tilt_left, "TeslaRightScrollTiltRight": tilt_right}
     yield (brand, vehicle_bus, swc, screen_button, tilt_left, tilt_right), caps, params
 
@@ -348,6 +377,14 @@ class TestSettingsFormMatchesTheCarStart(unittest.TestCase):
                                      lambda: tesla_tilt_mads_selected(ScrollTiltFunction.PERSONALITY, ScrollTiltFunction.MADS)))
     self.assertTrue(is_mads_limited("tesla", True, lambda: MadsScreenButtonType.OFF,
                                     lambda: tesla_tilt_mads_configured(CP_SP, ScrollTiltFunction.PERSONALITY, ScrollTiltFunction.MADS)))
+
+
+class TestDeviceCapabilities(unittest.TestCase):
+  def test_the_generator_derives_each_flag(self):
+    # what the sweep used to hand-build: False until CarParamsSPPersistent exists, then each its own CP_SP.flags bit
+    for vehicle_bus, swc in itertools.product(VEHICLE_BUS, SWC_STATUS):
+      with self.subTest(vehicle_bus=vehicle_bus, swc=swc):
+        self.assertEqual(_device_caps(vehicle_bus, swc), (vehicle_bus is True, vehicle_bus is not None and swc))
 
 
 if __name__ == "__main__":
