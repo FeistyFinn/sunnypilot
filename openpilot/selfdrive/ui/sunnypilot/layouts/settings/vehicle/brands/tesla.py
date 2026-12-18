@@ -36,18 +36,19 @@ class TeslaSettings(BrandSettings):
     # also fires on higher-finger gestures such as map zoom and climate swipes. 5 is the count
     # validated on-car. The default is upstream's Off; installs that predate the param are seeded
     # 3-finger by params_migration -- with `>=`, that floor also accepts 4- and 5-finger gestures.
-    # Off is not merely "no gesture": with no way left to toggle MADS on a vehicle-bus car, Off re-enters
-    # the MADS-limited set (see get_mads_limited_brands), which forces Disengage-on-brake + UEM on. Those
-    # writes persist and are NOT restored by switching back to a finger count, so the warning is
-    # load-bearing -- do not trim it. (MadsMainCruiseAllowed is cleared for every Tesla either way, so it
-    # is deliberately not attributed to Off.)
+    # Off is not always merely "no gesture": unless a right scroll-wheel tilt is mapped to MADS (sunnylink only),
+    # a vehicle-bus car has no way left to toggle MADS, so Off re-enters the MADS-limited set (see
+    # get_mads_limited_brands), which forces Disengage-on-brake + UEM on. Those writes persist and are NOT
+    # restored by switching back to a finger count, so the warning is load-bearing -- do not trim it.
+    # (MadsMainCruiseAllowed is cleared for every Tesla either way, so it is deliberately not attributed to Off.)
     mads_screen_button_desc = tr(
       "Use a multi-finger press on the infotainment screen as a MADS button. " +
       "The selected count is a minimum -- 3 Finger also triggers on 4- and 5-finger gestures, " +
       "so a higher setting avoids accidental toggles from map zoom or climate swipes. " +
-      "Off disables the gesture entirely. " +
-      "<b>Note: Off leaves no other way to toggle MADS, so it forces Steering Mode on Brake to Disengage and " +
-      "Unified Engagement Mode on, and picking a finger count again does not restore your previous MADS settings.</b>"
+      "Off disables only the gesture. " +
+      "<b>Note: if no right scroll wheel tilt is set to MADS (in sunnylink) either, Off leaves no other way to toggle " +
+      "MADS, so it forces Steering Mode on Brake to Disengage and Unified Engagement Mode on, and picking a finger " +
+      "count again does not restore your previous MADS settings. With a tilt set to MADS, MADS stays toggleable.</b>"
     )
 
     enable_offroad_msg = tr("Enable \"Always Offroad\" in Device panel, or turn vehicle off to toggle.")

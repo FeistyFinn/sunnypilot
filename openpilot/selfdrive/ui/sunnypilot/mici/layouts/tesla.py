@@ -37,17 +37,20 @@ COOP_STEERING_DESC = ("Converts light steering input into steering-wheel rotatio
                       OFFROAD_NOTE)
 SCREEN_BUTTON_DESC = ("A multi-finger press on the car's touchscreen toggles MADS. The count is a minimum: 3+ also fires on 4- and " +
                       "5-finger touches like map zoom or climate swipes, so a higher count avoids accidental toggles. " +
-                      "Off leaves no way to toggle MADS, so it forces disengage-on-brake and unified engagement on, and picking a count " +
-                      "again does not restore your previous MADS settings. With a manual fingerprint it is always " +
-                      "configurable; it takes effect only when the car's vehicle bus is detected at car start. " +
+                      "Off removes only the gesture. If no right scroll wheel tilt is set to MADS (in sunnylink) either, Off leaves no " +
+                      "way to toggle MADS, so it forces disengage-on-brake and unified engagement on, and picking a count again does " +
+                      "not restore your previous MADS settings. With a tilt set to MADS, MADS stays toggleable. With a manual " +
+                      "fingerprint it is always configurable; it takes effect only when the car's vehicle bus is detected at car start. " +
                       OFFROAD_NOTE)
 VTB_HUD_DESC = ("Shows a small VTB readout on the driving screen on drives with cooperative steering enabled (hidden " +
                 "while navigation is shown): " +
                 "inertia mode, J, fit progress toward 200 samples, and the MADS finger minimum.")
-# The slider is the warning: Off is not "no gesture". With no way left to toggle MADS on a vehicle-bus car, Off
-# re-enters the MADS-limited set (helpers.is_mads_limited), whose car-start writes PERSIST MadsSteeringMode=DISENGAGE
-# and MadsUnifiedEngagementMode=on, and switching back to a finger count does not restore them.
-OFF_CONFIRM_TITLE = "slide to turn\noff & reset MADS"
+# The slider is the warning: Off is not always just "no gesture". When no right scroll-wheel tilt is mapped to MADS
+# either (sunnylink only, no picker here), a vehicle-bus car has no way left to toggle MADS, so Off re-enters the
+# MADS-limited set (helpers.is_mads_limited), whose car-start writes PERSIST MadsSteeringMode=DISENGAGE and
+# MadsUnifiedEngagementMode=on, and switching back to a finger count does not restore them. With a tilt on MADS it
+# resets nothing, but the slider stays: the car start, not this panel, decides whether the tilt is really mapped.
+OFF_CONFIRM_TITLE = "slide to turn\noff & maybe\nreset MADS"
 
 
 def make_off_confirm_dialog(confirm_callback: Callable[[], None]) -> BigConfirmationDialog:
@@ -86,7 +89,7 @@ class MadsScreenButtonPickerMici(NavScroller):
                            gui_app.texture("icons_mici/setup/green_info.png", 64, 64))
     self.options: dict[int, BigToggle] = {}
     for ordinal, label in SCREEN_BUTTON_LABELS.items():
-      value = tr("resets MADS settings") if ordinal == MadsScreenButtonType.OFF else ""
+      value = tr("may reset MADS") if ordinal == MadsScreenButtonType.OFF else ""
       option = BigToggle(tr(label), value, toggle_callback=lambda _checked, o=ordinal: self._on_tap(o))
       option.set_enabled(lambda: ui_state.is_offroad())
       self.options[ordinal] = option

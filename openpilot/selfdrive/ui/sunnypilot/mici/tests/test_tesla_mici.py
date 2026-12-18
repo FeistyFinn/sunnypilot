@@ -113,6 +113,14 @@ class TestOffNeedsSlideToConfirm(TeslaMiciTestCase):
     self.assertIsInstance(dialog, BigConfirmationDialog)
     return dialog
 
+  def test_off_warning_names_the_tilt_exception(self):
+    """Off resets the MADS settings only when no right scroll-wheel tilt is a MADS button either (helpers.is_mads_limited),
+    and the tilts are set in sunnylink only, so the description must say where the other MADS button lives."""
+    desc = tesla.SCREEN_BUTTON_DESC
+    assert "Off removes only the gesture" in desc
+    assert "tilt is set to MADS (in sunnylink)" in desc and "MADS stays toggleable" in desc
+    assert "does not restore" in desc
+
   def test_tapping_off_only_opens_a_red_warning_slider(self):
     dialog = self._tap_off()
     self.assertIsInstance(dialog._slider, RedBigSlider)

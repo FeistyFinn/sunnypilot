@@ -11,7 +11,7 @@ from openpilot.common.params import Params
 from opendbc.car import structs
 from opendbc.safety import ALTERNATIVE_EXPERIENCE
 from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP, HyundaiSafetyFlagsSP
-from opendbc.sunnypilot.car.tesla.values import MadsScreenButtonType, TeslaFlagsSP
+from opendbc.sunnypilot.car.tesla.values import MadsScreenButtonType, ScrollTiltFunction, TeslaFlagsSP
 
 
 MADS_NO_ACC_MAIN_BUTTON = ("rivian", "tesla")
@@ -37,7 +37,8 @@ def tesla_manual_fingerprint(bundle) -> bool:
 
 def tesla_screen_button_configurable(CP_SP: structs.CarParamsSP | None, bundle) -> bool:
   """THE predicate for showing the MADS screen-button picker (comma 4 + comma 3X panels; sunnylink mirrors it in
-  settings_ui_src/pages/vehicle.yaml, locked by mads/tests/test_screen_button_visibility_parity.py).
+  settings_ui_src/pages/vehicle.yaml, for that picker and the two right scroll-wheel tilt pickers alike, locked by
+  mads/tests/test_screen_button_visibility_parity.py).
 
   Shown when the car start detected the vehicle bus, OR a manual Tesla fingerprint is selected -- then the choice is
   stored ahead of the car start. Safety-neutral either way: TeslaMadsScreenButton is read only at car start and applied
@@ -46,7 +47,21 @@ def tesla_screen_button_configurable(CP_SP: structs.CarParamsSP | None, bundle) 
   return tesla_has_vehicle_bus(CP_SP) or tesla_manual_fingerprint(bundle)
 
 
-def is_mads_limited(brand: str, has_vehicle_bus: bool, screen_button: Callable[[], int]) -> bool:
+def tesla_tilt_mads(CP_SP: structs.CarParamsSP | None) -> bool:
+  """True when the car start mapped a right scroll-wheel tilt click to MADS: the EFFECTIVE CP_SP flags, not the stored
+  params. opendbc _initialize_tesla_scroll_tilt sets TILT_*_MADS only with the vehicle bus AND VCLEFT_switchStatus
+  detected, together with the panda's MADS tilt bits, so this is a MADS button the car really has."""
+  return CP_SP is not None and bool(CP_SP.flags & (TeslaFlagsSP.TILT_LEFT_MADS | TeslaFlagsSP.TILT_RIGHT_MADS))
+
+
+def tesla_tilt_mads_selected(tilt_left, tilt_right) -> bool:
+  """True when either stored tilt param (TeslaRightScrollTiltLeft / TeslaRightScrollTiltRight) selects MADS: what a
+  settings page sees before the car start. Only the exact ScrollTiltFunction.MADS ordinal counts, since opendbc treats
+  an out-of-range or unparsable value as Off."""
+  return ScrollTiltFunction.MADS in (tilt_left, tilt_right)
+
+
+def is_mads_limited(brand: str, has_vehicle_bus: bool, screen_button: Callable[[], int], tilt_mads: Callable[[], bool]) -> bool:
   """THE MADS-limited predicate: True when the car only supports the limited MADS subset (Disengage-on-brake,
   UEM forced on, the MADS sub-settings locked).
 
@@ -59,23 +74,30 @@ def is_mads_limited(brand: str, has_vehicle_bus: bool, screen_button: Callable[[
 
   screen_button is a lazy getter returning the TeslaMadsScreenButton ordinal (MadsScreenButtonType). It is
   read only for a vehicle-bus Tesla: rivian returns first, and test_rivian_forced_to_disengage asserts
-  params.get is never called for it.
+  params.get is never called for it. tilt_mads is a lazy getter returning True when a right scroll-wheel tilt click
+  is a MADS button, read only for a vehicle-bus Tesla whose screen button is Off. The car start passes the effective
+  CP_SP flags (tesla_tilt_mads), the settings pages the stored params (tesla_tilt_mads_selected).
   """
   if brand == "rivian":
     return True
   if brand == "tesla":
     if not has_vehicle_bus:
       return True
-    # Selecting Off disables the screen-button gesture, which is the only way to toggle MADS on a
-    # vehicle-bus Tesla -- so Off has to re-enter the limited set, or the MADS settings stay visible
-    # with no way to toggle MADS at all.
-    return int(screen_button()) == MadsScreenButtonType.OFF
+    # A vehicle-bus Tesla toggles MADS with the screen-button gesture or a right scroll-wheel tilt click mapped to
+    # MADS. With neither (the gesture Off and no tilt on MADS) it has no way to toggle MADS, so it re-enters the
+    # limited set, or the MADS settings stay visible with no way to toggle MADS at all.
+    if int(screen_button()) != MadsScreenButtonType.OFF:
+      return False
+    return not tilt_mads()
   return False
 
 
 def get_mads_limited_brands(CP: structs.CarParams, CP_SP: structs.CarParamsSP, params: Params) -> bool:
+  # The tilt comes from the car start's EFFECTIVE flags, never the tilt params: a tilt param on MADS maps nothing on a
+  # car without VCLEFT_switchStatus, and must not lift the limit there (MADS would then have no button at all).
   return is_mads_limited(CP.brand, tesla_has_vehicle_bus(CP_SP),
-                         lambda: params.get("TeslaMadsScreenButton", return_default=True))
+                         lambda: params.get("TeslaMadsScreenButton", return_default=True),
+                         lambda: tesla_tilt_mads(CP_SP))
 
 
 def read_steering_mode_param(CP: structs.CarParams, CP_SP: structs.CarParamsSP, params: Params):
