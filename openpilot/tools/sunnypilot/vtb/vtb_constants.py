@@ -1,7 +1,7 @@
 """Centralized VTB offline-analysis constants — pure literals, no heavy imports.
 
 Single source of truth for the thresholds shared across the VTB tools
-(fit_steer_inertia, analyze_shadow, live_watch, transcribe_events, logio). Kept
+(fit_steer_inertia, analyze_shadow, live_watch, transcribe_events, logio, device_health, eval_integrated). Kept
 deliberately import-light (stdlib only — no cereal / opendbc / raylib) so headless
 tools like live_watch can import it without a display or car toolchain on PATH. Its one
 import, device_profile, is stdlib-only too.
@@ -37,6 +37,11 @@ VTB_FF_LIMIT = 2.5          # Nm — inertia FF clamp (STEER_INERTIA_TORQUE_LIMI
 FF_ON_NM = 0.05             # |tauInertia| above this -> ff_engaged
 FF_OFF_NM = 0.01            # |tauInertia| below this -> ff_idle (hysteresis)
 GUARD_EPS = 1e-6           # a deadzone-guard violation is |tauInertia| > this while in-deadzone
+
+# segment 0's first seconds: the onroad start-up, when driver monitoring comes up (a ~400 ms driverStateV2 gap about 3 s
+# in) and the panda's RX checks settle (safetyRxChecksInvalid, hence controlsMismatch, about 6-7 s in on some drives).
+# device_health and eval_integrated report what falls in it on its own instead of judging it against mid-drive limits.
+ONROAD_START_WINDOW_S = 10.0
 
 # Local rlog roots, one per device profile (device_profile.py), default device first; historical
 # roots stay readable. Without a profile file this is the single historical root, exactly as before.
