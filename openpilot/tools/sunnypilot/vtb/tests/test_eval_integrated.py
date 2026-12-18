@@ -170,7 +170,8 @@ class TestControlsMismatchAttribution(unittest.TestCase):
   def test_a_failed_rx_check_later_is_its_own_verdict(self):
     seg0 = [_panda(0.0), _panda(30.0, rx_invalid=True), _events(30.05, "controlsMismatch")]
     self.assertTrue(verdict([(0, seg0)], HB).startswith("OK — "))
-    assert verdict([(0, seg0)], RX).startswith("CHECK — 1 controlsMismatch message(s) after the start window"), verdict([(0, seg0)], RX)
+    assert verdict([(0, seg0)], RX).startswith("CHECK — 1 controlsMismatch message(s) after the start window (segment 0)"), \
+      verdict([(0, seg0)], RX)
 
   def test_a_controls_mismatch_without_the_flag_is_still_a_heartbeat_sign(self):
     seg0 = [_panda(0.0), _panda(30.0), _events(30.05, "controlsMismatch")]
@@ -179,9 +180,11 @@ class TestControlsMismatchAttribution(unittest.TestCase):
 
   def test_only_segment_0_has_a_start_window(self):
     later = [_panda(600.0), _panda(606.6, rx_invalid=True), _events(606.71, "controlsMismatch")]
-    for segments in ([(1, later)], [(0, [_panda(0.0)]), (1, later)], later):  # segment 0 not local, both, or unknown
-      with self.subTest(segments=len(segments)):
-        assert verdict(segments, RX).startswith("CHECK — 1 "), verdict(segments, RX)
+    # segment 0 not local, segment 0 then 1, or no segment number at all
+    for segments, where in (([(1, later)], "1"), ([(0, [_panda(0.0)]), (1, later)], "1"), (later, "?")):
+      with self.subTest(where=where, segments=len(segments)):
+        assert verdict(segments, RX).startswith(f"CHECK — 1 controlsMismatch message(s) after the start window (segment {where})"), \
+          verdict(segments, RX)
     # the window is segment 0's first 10 s from its first message, whatever the route's clock
     seg0 = [_panda(500.0), _panda(509.0, rx_invalid=True), _events(509.9, "controlsMismatch"), _events(510.1, "controlsMismatch")]
     assert verdict([(0, seg0)], RX).startswith("CHECK — 1 "), verdict([(0, seg0)], RX)
