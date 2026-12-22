@@ -25,7 +25,7 @@ guards a failure that an upstream sync has produced SILENTLY before -- CI green,
                       the owner's choice, so that alert is gone. PRODUCTION code = the tracked source files under
                       openpilot/ (.py .h .cc .json .yaml .yml .capnp .sh .js) outside tests: a `tests/` directory and
                       `test_*` / `*_test.py` files may name it (to assert it is absent), and so may the
-                      `jetlink_ios_reverted` EVENT old routes carry (a different string) and notes/docs (not scanned).
+                      `jetlink_ios_reverted` EVENT old routes carry (a different string) and files outside openpilot/ (not scanned).
   MADS divergence     the `>=` touch-point match (a VTB DIVERGENCE from upstream's `==`, confirmed on the car) in the
                       opendbc safety mode, its carstate twin and the panda test, the tests that lock it present and
                       upstream's `==` test absent. Taking upstream's side of that conflict reverts the storm fix. Also

@@ -70,7 +70,7 @@ Full enable steps, the algorithm deep-dive, the safety model, and the tuning gui
 
 The comma 4 drives on openpilot's small driving model. [jetlink](https://github.com/zoompilot/jetlink) (MIT, from the
 zoompilot fork) runs the big model on a host plugged into the comma's USB-C port, and this fork carries a minimal port
-of it for the default driving model. The link defaults to the **iOS device** link, which holds the USB-C port (ADB off) and waits for a supported iOS device. Pick **Off** if you do not use jetlink or you use a custom driving model: then none of it runs, and ADB works again.
+of it for the default driving model. On a new install the link defaults to the **iOS device** link (a device that ran an earlier build keeps its stored setting), which holds the USB-C port (ADB off) and waits for a supported iOS device. Pick **Off** if you do not use jetlink or you use a custom driving model: then none of it runs, and ADB can be turned back on (Settings → developer).
 
 - **Device:** the comma 4 only. jetlink runs on the comma 4 only, and the setting does nothing on any other device.
 - **Hosts:** a supported iOS device running the Jetlink app (a TestFlight beta) on the **iOS device** link, or an
@@ -80,8 +80,8 @@ of it for the default driving model. The link defaults to the **iOS device** lin
   [Mac](https://github.com/zoompilot/jetlink/blob/v0.11.2/docs/macos-app.md)), skipping only their zoompilot install
   and Jetlink setting steps: still open the app (on an iOS device, allow **Local Network** access), connect the cable
   and wait for **Connected over USB 3**. The wiki page below walks through it.
-- **Turn it on (offroad only):** comma 4 → Settings → **jetlink** → link: **off / usb / iOS device** (param
-  `JetlinkLink` 0 / 1 / 2; default 2). It needs the default driving model: a custom (tinygrad) model makes it unavailable. While
+- **Change it (offroad only):** comma 4 → Settings → **jetlink** → link: **iOS device / usb / off** (param
+  `JetlinkLink` 2 / 1 / 0; default 2 on a new install). It needs the default driving model: a custom (tinygrad) model makes it unavailable. While
   the link holds the USB port, ADB is turned off.
 - **Switching:** the small model drives until the big one is ready, and the switch happens only while nothing is
   engaged (as the driving model last saw it: an engagement in the same fraction of a second can still catch the switch,
@@ -97,7 +97,7 @@ of it for the default driving model. The link defaults to the **iOS device** lin
 - **iOS device link and Wi-Fi:** the iOS device link runs a small private network over the USB cable (its addresses
   are in jetlink's [installation reference](https://github.com/zoompilot/jetlink/blob/v0.11.2/docs/installation-reference.md#custom-usb-integrations)).
   If the comma's Wi-Fi network uses jetlink's iOS link subnet, the two clash: while parked on that network the link is
-  held off by itself (your choice stays iOS device, the panel says **held**) and comes back when the comma leaves it. A
+  held off by itself (your choice stays iOS device, the panel says **held**) and comes back at the next stop, once the comma is off that network. A
   drive that starts on that network runs the small model.
 - **Versions:** the comma and the host app must speak the same jetlink link protocol; this build pins jetlink
   **v0.11.2**. Turn off automatic updates for the Jetlink app in TestFlight so it does not move ahead of the comma,

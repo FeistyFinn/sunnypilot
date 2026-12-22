@@ -255,11 +255,11 @@ class TestCheckVtbInvariants(unittest.TestCase):
 
   def test_retired_alert_in_production_code(self):
     alert = 'Offroad_JetlinkIosReverted'
-    # allowed: tests asserting its absence, the old EVENT's name, anything outside openpilot/ (notes, docs)
+    # allowed: tests asserting its absence, the old EVENT's name, anything outside openpilot/
     _write(self.root, "openpilot/sunnypilot/foo/tests/test_gone.py", f'assert "{alert}" not in keys\n')
     _write(self.root, "openpilot/sunnypilot/foo/test_other.py", f'assert "{alert}" not in keys\n')
     _write(self.root, "openpilot/tools/foo/jetlink_events.py", 'STRUCTURED = {"jetlink_ios_reverted": "ios_reverted"}\n')
-    _write(self.root, "notes/runbook.md", f"{alert} was retired\n")
+    _write(self.root, "docs/old.md", f"{alert} was retired\n")
     self.assertEqual(self.failures(), {})
     for rel in ("openpilot/sunnypilot/system/hardware/jetlink_hw.py", "openpilot/common/other_keys.h",
                 "openpilot/sunnypilot/sunnylink/settings_ui.json", "openpilot/sunnypilot/sunnylink/rules.yaml"):

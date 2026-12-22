@@ -171,8 +171,8 @@ class JetlinkHwTestCase(OpenpilotTestCase):
   def logged(self, name: str) -> list[dict]:
     return [c.kwargs for c in self.cloudlog.event.call_args_list if c.args[0] == name]
 
-  def hold_at_home(self) -> None:
-    """The iOS device link running, then held at home offroad: one hold."""
+  def hold_on_the_links_network(self) -> None:
+    """The iOS device link running, then held offroad on the link's network: one hold."""
     self.set_effective(IOS)
     self.wlan.value = inside()
     self.update()
@@ -266,7 +266,7 @@ class TestTheAdbInterlock(JetlinkHwTestCase):
 
   def test_a_held_link_keeps_adb_off(self):
     # by the owner's choice: the hold gives the port back to nothing
-    self.hold_at_home()
+    self.hold_on_the_links_network()
     self.params.put_bool("AdbEnabled", True, block=True)
     self.tick()
     self.assertEqual(jetlink_adapter.held(), 'held')
@@ -365,7 +365,7 @@ class TestDecidingAnUnsetKey(JetlinkHwTestCase):
 
 class TestHolding(JetlinkHwTestCase):
   def test_on_the_links_network_acknowledged_offroad_it_holds_at_once(self):
-    self.hold_at_home()
+    self.hold_on_the_links_network()
     self.assertEqual(self.logged('jetlink_link_held'), [{'why': 'wifi'}])
     self.assertEqual(jetlink_adapter.held(), 'held')
     self.assertEqual(self.params.get(KEYS.link), None, "the choice is left as it was: unset, the iOS device link")
@@ -498,7 +498,7 @@ class TestReleasing(JetlinkHwTestCase):
     self.assertEqual(self.logged('jetlink_link_released'), [{'why': 'wifi_none'}])
 
   def test_an_armed_release_is_dropped_on_the_links_network(self):
-    # arriving home with the release armed: it stays held
+    # arriving on the link's network with the release armed: it stays held
     start = self.held_from_the_start(None)
     self.acknowledge(False)
     self.run_until(start + 30.0, started=True)
@@ -607,8 +607,8 @@ class TestTheLog(JetlinkHwTestCase):
   def test_the_events_and_their_fields(self):
     source = Path(jetlink_hw.__file__).read_text()
     self.assertEqual(set(re.findall(r"cloudlog\.event\('(\w+)'", source)), set(EVENTS))
-    # one scenario that logs each: held at home, a drive that releases it (armed), back home onroad, held again
-    self.hold_at_home()
+    # one scenario that logs each: held on the link's network, a drive that releases it (armed), back on it onroad, held again
+    self.hold_on_the_links_network()
     self.wlan.value = None
     self.acknowledge(False)
     self.update(started=True)
@@ -651,7 +651,7 @@ class TestTheLog(JetlinkHwTestCase):
     self.assertEqual(len(self.logged('jetlink_link_state')), 2)
 
   def test_the_state_of_a_held_drive_and_of_another_choice(self):
-    self.hold_at_home()
+    self.hold_on_the_links_network()
     self.acknowledge(False)
     self.update(started=True)
     self.run_until(self.now + 10.0, started=True)

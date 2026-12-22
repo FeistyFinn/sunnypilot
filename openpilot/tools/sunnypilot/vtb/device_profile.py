@@ -34,8 +34,8 @@ therefore also reports manager=1/0, and the check warns when IsOffroad=1 comes f
 Param guards: a profile may name params whose value says the device is in a state to be careful with, as
 "param_guards": [{"param": "<Name>", "warn": [values], "refuse": [values], "home_cidr": "<CIDR>", "why": "<text>"}].
 Example: {"param": "JetlinkLink", "refuse": ["3"], ...} fails the check on the refused Wi-Fi link, and
-{"param": "JetlinkLinkEffective", "warn": ["2"], "home_cidr": "<the home /24>", ...} says CLASH NOW only while the iOS link
-is really up on that network.
+{"param": "JetlinkLinkEffective", "warn": ["2"], "home_cidr": "<a /24>", ...} says CLASH NOW only while the iOS link
+is really up on the guard's network.
 Names must match [A-Za-z0-9_]+ (they go into the remote shell command); values compare as the param file's text with
 surrounding whitespace stripped. probe_cmd(dev) appends one read-only "p.<Name>=<value>" line per guard to PROBE_CMD.
 The check then treats a "refuse" value as a problem and a "warn" value as a warning, worded "CLASH NOW" when wlan0's
