@@ -23,7 +23,9 @@ logMonoTime ns, both as in events.jsonl; the record's own values are under `data
   link_released,       off while the comma's Wi-Fi clashes with the link's network): held (`why` wifi / no_subnet),
   link_clash_onroad,   released (`why` wifi_other / wifi_none), the clash seen onroad (no hold then), and
   link_state           link_state, about 5 s after each onroad start: choice, effective (None = undecided), held,
-                       wifi (None when the choice is not iOS), uptime
+                       wifi (None when the choice is not iOS), uptime. Holds and releases are written only while
+                       acknowledged offroad and loggerd runs only onroad, so they are mostly swaglog-only: the rlog
+                       counts are usually 0 and are not a health signal (link_state is what a route reliably carries)
   hand_back        jetlink's reason for a hand-back: `reason` lost (the link dropped) / behind (the host fell behind) /
                    not_finite (a NaN or inf output) / not_up (a built model failed to come up), the USB port's state
                    then, and the drive's drop / lag counts so far
@@ -226,7 +228,9 @@ def _link_readout(records: list[dict]) -> dict:
   (about 5 s after the onroad start) says held == 'held', i.e. the clash hold (hardwared's held() is 'held' exactly when
   the choice is iOS and the effective link is off). A link the owner set off (choice off, or the refused 3) is not held,
   nor is an undecided one (held 'checking'). None when the route has no link_state (an old route). `why` is the latest
-  link_held at or before that state (else the route's first), None when none was logged."""
+  link_held at or before that state. hardwared writes holds and releases only while acknowledged offroad and loggerd runs only
+  onroad, so a link_held rarely reaches an rlog: with none before the state, `why` comes from the state's own `wifi` field
+  ('link_subnet' -> wifi, 'other' -> no_subnet, the no-subnet unsure case), else the route's first link_held, else None."""
   states = [r for r in records if r["event"] == "link_state"]
   if not states:
     return {"started_held": None, "why": None}
@@ -234,9 +238,15 @@ def _link_readout(records: list[dict]) -> dict:
   held = first["data"].get("held") == "held"
   holds = [r for r in records if r["event"] == "link_held"]
   before = [r for r in holds if r["mono"] <= first["mono"]]
-  pick = before[-1] if before else (holds[0] if holds else None)
-  return {"started_held": held, "why": pick["data"].get("why") if (held and pick) else None,
-          "choice": first["data"].get("choice"), "wifi": first["data"].get("wifi")}
+  wifi = first["data"].get("wifi")
+  why = None
+  if held:
+    if before:
+      why = before[-1]["data"].get("why")
+    else:
+      why = {"link_subnet": "wifi", "other": "no_subnet"}.get(wifi) or (holds[0]["data"].get("why") if holds else None)
+  return {"started_held": held, "why": why,
+          "choice": first["data"].get("choice"), "wifi": wifi}
 
 
 def _public(tot: dict) -> dict:
@@ -338,9 +348,10 @@ def describe(counts: dict | None) -> str:
     return f"no jetlink records, no big-model frames ({counts.get('model_frames', 0)} modelV2; {odd})"
   link = counts.get("link") or {}
   hold = ""
-  if c.get("link_held") or c.get("link_released") or link.get("started_held"):
+  if c.get("link_held") or c.get("link_released") or c.get("link_clash_onroad") or link.get("started_held"):
     start = f"; started held ({link.get('why') or 'why unknown'})" if link.get("started_held") else ""
-    hold = f"link holds {c.get('link_held', 0)} / releases {c.get('link_released', 0)}{start}, "
+    hold = (f"link holds {c.get('link_held', 0)} / releases {c.get('link_released', 0)} / " +
+            f"clash onroad {c.get('link_clash_onroad', 0)}{start}, ")
   hb = ", ".join(f"{k} {v}" for k, v in counts.get("hand_backs", {}).items() if v) or "none"
   fb = counts.get("fallback_ms") or {}
   return (f"big model {counts.get('big_frames', 0)}/{counts.get('model_frames', 0)} frames; swaps {c.get('swap', 0)}, " +

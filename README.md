@@ -70,9 +70,9 @@ Full enable steps, the algorithm deep-dive, the safety model, and the tuning gui
 
 The comma 4 drives on openpilot's small driving model. [jetlink](https://github.com/zoompilot/jetlink) (MIT, from the
 zoompilot fork) runs the big model on a host plugged into the comma's USB-C port, and this fork carries a minimal port
-of it for the default driving model. The link defaults to the **iOS device** link, which does nothing until a supported iOS device is plugged in. Pick **Off** if you do not use jetlink: then none of it runs, and ADB works again.
+of it for the default driving model. The link defaults to the **iOS device** link, which holds the USB-C port (ADB off) and waits for a supported iOS device. Pick **Off** if you do not use jetlink or you use a custom driving model: then none of it runs, and ADB works again.
 
-- **Device:** the comma 4 only. On any other device the setting is refused, and an offroad alert says why.
+- **Device:** the comma 4 only. jetlink runs on the comma 4 only, and the setting does nothing on any other device.
 - **Hosts:** a supported iOS device running the Jetlink app (a TestFlight beta) on the **iOS device** link, or an
   Apple silicon Mac running Jetlink for Mac on the **usb** link. Other hosts jetlink supports also use **usb**, but are
   untested here. jetlink's Wi-Fi link is disabled in this build. Set up the host with jetlink's own guides

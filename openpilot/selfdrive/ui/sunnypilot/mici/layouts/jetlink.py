@@ -52,7 +52,7 @@ IOS_WAIT_TEXT = "On a Wi-Fi using that network, the link waits while parked and 
 IOS_LOSS_TEXT = "If the link drops while engaged, sunnypilot alerts and disengages."
 DEVICE_ONLY_TEXT = "jetlink runs on the comma 4 only in this build"
 HELD_TEXT = "This Wi-Fi uses the iOS link's addresses. It resumes by itself once off it."
-READY_HINT_TEXT = "big model ready: MADS off/on to switch"
+READY_HINT_TEXT = "big model ready: disengage to switch"
 NO_ANSWER_TEXT = "plugged in, no answer: open Jetlink on the host"
 NOT_INSTALLED_TEXT = "jetlink is not installed"
 

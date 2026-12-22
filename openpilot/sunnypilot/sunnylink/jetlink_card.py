@@ -13,8 +13,8 @@ every request, which replaces the row's static description with what the link is
 
 taken from jetlink's status snapshot (files and params only, no link IO) and its modeld record. A link left off, or on a device
 that is not a comma 4 with the iOS device link set (the default, which is no one's choice there), gets a fixed line and never imports
-jetlink. While hardwared holds the iOS device link off the comma's Wi-Fi, the line says held. No address is ever shown: the iOS device link names its peer by IP, and this
-text goes to sunnylink's servers. A fault leaves the row's static description in place; it never reaches the page.
+jetlink. While hardwared holds the iOS device link off the comma's Wi-Fi, the line says held. No address is ever shown: the iOS device link
+names its peer by IP, and this text goes to sunnylink's servers. A fault leaves the row's static description in place; it never reaches the page.
 """
 from __future__ import annotations
 

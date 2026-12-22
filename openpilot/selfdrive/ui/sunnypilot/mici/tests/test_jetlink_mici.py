@@ -325,7 +325,7 @@ class TestPanel(JetlinkMiciTestCase):
 
   def test_hint_one_is_the_waiting_state_next_to_its_text(self):
     s = self.running(status(mode='ios', running='ready', transport=f'iOS over USB ({PEER})'), link=IOS)
-    self.assertEqual(self.show(s)[:3], ("ready to switch", "iOS device, host connected", "big model ready: MADS off/on to switch"))
+    self.assertEqual(self.show(s)[:3], ("ready to switch", "iOS device, host connected", "big model ready: disengage to switch"))
 
   def test_the_note_card_comes_right_after_the_status(self):
     self.assertEqual(self.panel._scroller.items[:3], [self.panel._status_card, self.panel._note_card, self.panel._link_btn])

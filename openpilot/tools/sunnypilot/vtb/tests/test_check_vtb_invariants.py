@@ -215,7 +215,8 @@ class TestCheckVtbInvariants(unittest.TestCase):
     self.assertEqual(self.failures(), {})                       # the comment mentioning it is not a second key
     _replace(self.root, inv.PARAMS_KEYS, '{"JetlinkLink", {PERSISTENT, INT', '{"JetlinkLink", {PERSISTENT | BACKUP, INT')
     self.assertOnly("params_keys.h", "JetlinkLink carries BACKUP")
-    _replace(self.root, inv.PARAMS_KEYS, "PERSISTENT | BACKUP, INT, \"2\"}},\n    {\"JetlinkLinkEffective\"", "PERSISTENT, INT, \"2\"}},\n    {\"JetlinkLinkEffective\"")
+    _replace(self.root, inv.PARAMS_KEYS, 'PERSISTENT | BACKUP, INT, "2"}},\n    {"JetlinkLinkEffective"',
+             'PERSISTENT, INT, "2"}},\n    {"JetlinkLinkEffective"')
     _write(self.root, ".gitmodules", JETLINK_MODULE + GITMODULES)
     self.assertOnly("params_keys.h", "not the last submodule")
 
@@ -228,9 +229,10 @@ class TestCheckVtbInvariants(unittest.TestCase):
     self._with_jetlink()
     for default in ('"0"', '"1"', '"3"'):
       with self.subTest(default=default):
-        _replace(self.root, inv.PARAMS_KEYS, '{"JetlinkLink", {PERSISTENT, INT, "2"}}', '{"JetlinkLink", {PERSISTENT, INT, %s}}' % default)
+        changed = f'{{"JetlinkLink", {{PERSISTENT, INT, {default}}}}}'
+        _replace(self.root, inv.PARAMS_KEYS, '{"JetlinkLink", {PERSISTENT, INT, "2"}}', changed)
         self.assertOnly("params_keys.h", 'JetlinkLink default is not "2"')
-        _replace(self.root, inv.PARAMS_KEYS, '{"JetlinkLink", {PERSISTENT, INT, %s}}' % default, '{"JetlinkLink", {PERSISTENT, INT, "2"}}')
+        _replace(self.root, inv.PARAMS_KEYS, changed, '{"JetlinkLink", {PERSISTENT, INT, "2"}}')
     _replace(self.root, inv.PARAMS_KEYS, '{"JetlinkLink", {PERSISTENT, INT, "2"}}', '{"JetlinkLink", {PERSISTENT, INT}}')
     self.assertOnly("params_keys.h", 'JetlinkLink default is not "2"')
 

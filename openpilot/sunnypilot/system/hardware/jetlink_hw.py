@@ -17,9 +17,9 @@ update (hardwared runs it twice a second) does three things:
   (JetlinkLink, which this never writes), except that the iOS device link is held off (0) while the comma's Wi-Fi is on
   that link's network: the link puts jetlink's cable address on the comma's USB port, so the two would clash. The
   rules are _update_effective's. After each manager start the key is unset (jetlink reads off) until this decides it,
-  which it may do onroad too; every other write waits for an acknowledged offroad (hardwared offroad and manager's
-  IsOffroad set), so jetlink never loses its link, nor is jetlinkd stopped, before manager has stopped the drive's
-  processes. A hold is never written onroad: that would hand the big model back while driving.
+  which it may do onroad too; every other write waits for an offroad that manager has acknowledged (hardwared offroad and manager's
+  IsOffroad set). manager writes IsOffroad before its non-blocking process stops, so a hold or release can land while modeld and
+  selfdrived are still exiting (about 1 s at most, the car in P). A hold is never written onroad: that would hand the big model back while driving.
 
 With the link left off (JetlinkLink 0) an update reads the setting's file, mirrors it into the effective key and clears
 the alert, and nothing imports jetlink. zoompilot's Jetson power-off wait (shutdown_ready) is deferred: it would wrap
@@ -220,7 +220,8 @@ class JetlinkHardware:
       self._pending = True
     self._choice = choice
     effective = jetlink_adapter._effective_mode()
-    # acknowledged offroad: manager has seen hardwared's offroad and stopped the drive's processes
+    # acknowledged offroad: manager has seen hardwared's offroad and set IsOffroad, but its process stops are non-blocking, so modeld/selfdrived may
+    # still be exiting for ~1 s (car in P)
     settled = not started and self.params.get_bool(jetlink_adapter.KEYS.offroad)
 
     if choice == 'ios':

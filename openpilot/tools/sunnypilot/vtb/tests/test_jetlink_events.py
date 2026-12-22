@@ -209,7 +209,7 @@ class TestDecodeRoute(OpenpilotTestCase):
     self.assertEqual(counts["counts"], {"link_held": 1, "link_state": 1, "link_released": 1, "link_clash_onroad": 1})
     self.assertEqual(counts["link"], {"started_held": True, "why": "wifi", "choice": "ios", "wifi": "link_subnet"})
     text = je.describe(counts)
-    assert "link holds 1 / releases 1; started held (wifi)" in text, text
+    self.assertTrue("link holds 1 / releases 1 / clash onroad 1; started held (wifi)" in text, text)
 
   def test_link_hold_readout_not_held_and_absent(self):
     def rec(choice, eff, held, mono=1):
@@ -221,7 +221,13 @@ class TestDecodeRoute(OpenpilotTestCase):
     self.assertFalse(je._link_readout([rec("off", "off", None)])["started_held"])        # the owner's own off is not a hold
     self.assertFalse(je._link_readout([rec("wifi", "off", None)])["started_held"])       # nor the refused choice 3
     self.assertTrue(je._link_readout([rec("ios", "off", "held")])["started_held"])
-    self.assertIsNone(je._link_readout([rec("ios", "off", "held")])["why"])              # held with no link_held logged
+    self.assertEqual(je._link_readout([rec("ios", "off", "held")])["why"], "no_subnet")  # wifi 'other', no link_held logged
+    sub = {"event": "link_state", "mono": 1, "data": {"choice": "ios", "effective": "off", "held": "held", "wifi": "link_subnet"}}
+    self.assertEqual(je._link_readout([sub])["why"], "wifi")
+    unknown = {"event": "link_state", "mono": 1, "data": {"choice": "ios", "effective": "off", "held": "held", "wifi": None}}
+    self.assertIsNone(je._link_readout([unknown])["why"])
+    self.assertEqual(je._link_readout([unknown, hold("wifi", 9)])["why"], "wifi")         # no hold before: the route's first
+    self.assertIsNone(je._link_readout([rec("ios", "ios", None), hold("wifi", 0)])["why"])  # not held: no why
     self.assertEqual(je._link_readout([hold("wifi", 0), rec("ios", "off", "held", 5), hold("no_subnet", 9)])["why"], "wifi")
 
   def test_no_jetlink_line_goes_missing(self, tmp_path):
