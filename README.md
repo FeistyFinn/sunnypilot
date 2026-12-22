@@ -29,9 +29,9 @@ subtle one on the highway, with no gain tables to maintain.
   same way steering does (brake still disengages).
 - **Shadow-mode inertia compensation** — a steering-inertia feed-forward term is computed and logged
   every frame for offline tuning, but never steers (yet). Offline tooling under `openpilot/tools/sunnypilot/vtb/`.
-- **Big model via jetlink (experimental, comma 4, off by default)** — runs openpilot's big driving model on a
+- **Big model via jetlink (experimental, comma 4, iOS device link by default)** — runs openpilot's big driving model on a
   supported iOS device or a Mac plugged into the comma 4's USB-C port, with the small model as the fallback; losing
-  the link while steering disengages. See [below](#-big-model-via-jetlink-experimental-off-by-default).
+  the link while steering disengages. See [below](#-big-model-via-jetlink-experimental-ios-device-link-by-default).
 
 ## ✅ Requirements
 
@@ -66,11 +66,11 @@ Full enable steps, the algorithm deep-dive, the safety model, and the tuning gui
 - **In-repo reference:** [`docs/COOPERATIVE_STEERING.md`](docs/COOPERATIVE_STEERING.md)
 - **Project wiki:** <https://github.com/FeistyFinn/sunnypilot/wiki>
 
-## 🧠 Big model via jetlink (experimental, off by default)
+## 🧠 Big model via jetlink (experimental, iOS device link by default)
 
 The comma 4 drives on openpilot's small driving model. [jetlink](https://github.com/zoompilot/jetlink) (MIT, from the
 zoompilot fork) runs the big model on a host plugged into the comma's USB-C port, and this fork carries a minimal port
-of it for the default driving model. With the setting off, the default, none of it runs.
+of it for the default driving model. The link defaults to the **iOS device** link, which does nothing until a supported iOS device is plugged in. Pick **Off** if you do not use jetlink: then none of it runs, and ADB works again.
 
 - **Device:** the comma 4 only. On any other device the setting is refused, and an offroad alert says why.
 - **Hosts:** a supported iOS device running the Jetlink app (a TestFlight beta) on the **iOS device** link, or an
@@ -81,7 +81,7 @@ of it for the default driving model. With the setting off, the default, none of 
   and Jetlink setting steps: still open the app (on an iOS device, allow **Local Network** access), connect the cable
   and wait for **Connected over USB 3**. The wiki page below walks through it.
 - **Turn it on (offroad only):** comma 4 → Settings → **jetlink** → link: **off / usb / iOS device** (param
-  `JetlinkLink` 0 / 1 / 2). It needs the default driving model: a custom (tinygrad) model makes it unavailable. While
+  `JetlinkLink` 0 / 1 / 2; default 2). It needs the default driving model: a custom (tinygrad) model makes it unavailable. While
   the link holds the USB port, ADB is turned off.
 - **Switching:** the small model drives until the big one is ready, and the switch happens only while nothing is
   engaged (as the driving model last saw it: an engagement in the same fraction of a second can still catch the switch,
@@ -96,9 +96,9 @@ of it for the default driving model. With the setting off, the default, none of 
   without disengaging; this fork disengages instead. Start on gentle roads.
 - **iOS device link and Wi-Fi:** the iOS device link runs a small private network over the USB cable (its addresses
   are in jetlink's [installation reference](https://github.com/zoompilot/jetlink/blob/v0.11.2/docs/installation-reference.md#custom-usb-integrations)).
-  If the comma's Wi-Fi network uses jetlink's iOS link subnet, the two clash: the jetlink panel refuses the iOS device
-  link, and a comma already set to it switches back to usb while parked and says so. Leave the link on usb or off
-  while no iOS device is in use.
+  If the comma's Wi-Fi network uses jetlink's iOS link subnet, the two clash: while parked on that network the link is
+  held off by itself (your choice stays iOS device, the panel says **held**) and comes back when the comma leaves it. A
+  drive that starts on that network runs the small model.
 - **Versions:** the comma and the host app must speak the same jetlink link protocol; this build pins jetlink
   **v0.11.2**. Turn off automatic updates for the Jetlink app in TestFlight so it does not move ahead of the comma,
   and update both together when jetlink's release notes say the protocol changed. TestFlight builds expire after 90
