@@ -76,8 +76,8 @@ of it for the default driving model. With the setting off, the default, none of 
 - **Hosts:** a supported iOS device running the Jetlink app (a TestFlight beta) on the **iOS device** link, or an
   Apple silicon Mac running Jetlink for Mac on the **usb** link. Other hosts jetlink supports also use **usb**, but are
   untested here. jetlink's Wi-Fi link is disabled in this build. Set up the host with jetlink's own guides
-  ([iOS](https://github.com/zoompilot/jetlink/blob/v0.11.1/docs/iphone-app.md),
-  [Mac](https://github.com/zoompilot/jetlink/blob/v0.11.1/docs/macos-app.md)), skipping only their zoompilot install
+  ([iOS](https://github.com/zoompilot/jetlink/blob/v0.11.2/docs/iphone-app.md),
+  [Mac](https://github.com/zoompilot/jetlink/blob/v0.11.2/docs/macos-app.md)), skipping only their zoompilot install
   and Jetlink setting steps: still open the app (on an iOS device, allow **Local Network** access), connect the cable
   and wait for **Connected over USB 3**. The wiki page below walks through it.
 - **Turn it on (offroad only):** comma 4 → Settings → **jetlink** → link: **off / usb / iOS device** (param
@@ -95,12 +95,12 @@ of it for the default driving model. With the setting off, the default, none of 
   alert: nothing steers again until you re-engage. jetlink's own default keeps steering on the restarted small model
   without disengaging; this fork disengages instead. Start on gentle roads.
 - **iOS device link and Wi-Fi:** the iOS device link runs a small private network over the USB cable (its addresses
-  are in jetlink's [installation reference](https://github.com/zoompilot/jetlink/blob/v0.11.1/docs/installation-reference.md#custom-usb-integrations)).
+  are in jetlink's [installation reference](https://github.com/zoompilot/jetlink/blob/v0.11.2/docs/installation-reference.md#custom-usb-integrations)).
   If the comma's Wi-Fi network uses jetlink's iOS link subnet, the two clash: the jetlink panel refuses the iOS device
   link, and a comma already set to it switches back to usb while parked and says so. Leave the link on usb or off
   while no iOS device is in use.
 - **Versions:** the comma and the host app must speak the same jetlink link protocol; this build pins jetlink
-  **v0.11.1**. Turn off automatic updates for the Jetlink app in TestFlight so it does not move ahead of the comma,
+  **v0.11.2**. Turn off automatic updates for the Jetlink app in TestFlight so it does not move ahead of the comma,
   and update both together when jetlink's release notes say the protocol changed. TestFlight builds expire after 90
   days: if the matching build expires or is no longer offered, the iOS device link stops until this build moves to a
   jetlink release that matches the app. Meanwhile use the usb link with a Mac, or leave the link off.

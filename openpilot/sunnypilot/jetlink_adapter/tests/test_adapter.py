@@ -38,7 +38,7 @@ from openpilot.sunnypilot.jetlink_adapter import KEYS
 Adapter = jetlink_adapter._adapter_class()
 ROOT = Path(__file__).resolve().parents[4]
 # the jetlink this fork pins (jetlink_repo's gitlink): bump it with the submodule
-PINNED_VERSION = '0.11.1'
+PINNED_VERSION = '0.11.2'
 MICI = jetlink_adapter.SUPPORTED_MODEL
 OTHER_DEVICE = 'comma tici'
 # what the resident owner must never import: swaglog pulls numpy, capnp and zmq in to publish a log line, and params
