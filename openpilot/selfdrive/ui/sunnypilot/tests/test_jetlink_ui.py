@@ -126,8 +126,7 @@ class TestReadSnapshot(_Restore):
     self.params.put(jetlink_ui.LINK_PARAM, value, block=True)
 
   def test_the_link_off_is_the_constant_off_snapshot_and_asks_jetlink_nothing(self):
-    self.assertIs(jetlink_ui.read_snapshot(self.params), LINK_OFF)
-    self.set_link(OFF)
+    self.set_link(OFF)  # stored: unset is the iOS device link, the default
     self.assertIs(jetlink_ui.read_snapshot(self.params), LINK_OFF)
     self.status.assert_not_called()
     self.reason.assert_not_called()
@@ -262,8 +261,9 @@ class TestCache(_Restore):
 
 
 class TestTheLinkOffNeverImportsJetlink(OpenpilotTestCase):
-  """With JetlinkLink 0 (the default), or a link this fork refuses, the UI's thread and ui_state never import jetlink.
-  A fresh interpreter: this worker may already hold jetlink from another suite."""
+  """With JetlinkLink 0 (stored: unset is the iOS device link, the default), or a link this fork refuses, the UI's
+  thread and ui_state never import jetlink. A fresh interpreter: this worker may already hold jetlink from another
+  suite."""
 
   SCRIPT = r'''
 import json, sys, time
@@ -291,7 +291,7 @@ with OpenpilotPrefix():
                     'jetlink': sorted(m for m in sys.modules if m == 'jetlink' or m.startswith('jetlink.'))}))
 '''
 
-  @parameterized.expand([('unset', MICI), ('0', MICI), ('3', MICI), ('1', 'comma tici'), ('2', '')],
+  @parameterized.expand([('0', MICI), ('3', MICI), ('1', 'comma tici'), ('2', '')],
                         names=['link', 'model'], ids=lambda link, model: f"link_{link}_{model or 'pc'}")
   def test_inert(self, link, model):
     env = {**os.environ, 'PYTHONPATH': os.pathsep.join([str(ROOT), *sys.path])}
@@ -301,7 +301,7 @@ with OpenpilotPrefix():
     self.assertEqual(out.returncode, 0, out.stderr)
     result = json.loads(out.stdout.strip().splitlines()[-1])
     self.assertGreaterEqual(result['reads'], 3)  # the thread really ran
-    self.assertEqual(result['link'], 0 if link == 'unset' else int(link))
+    self.assertEqual(result['link'], int(link))
     self.assertFalse(result['status'])
     self.assertEqual(result['jetlink'], [])
 

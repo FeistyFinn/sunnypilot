@@ -94,18 +94,16 @@ class CardTestCase(OpenpilotTestCase):
 
 class TestTheLine(CardTestCase):
   def test_a_link_left_off_is_the_fixed_line_and_never_asks_jetlink(self):
-    for mode in (None, OFF):
-      with self.subTest(mode=mode):
-        if mode is not None:
-          self.set_link(mode)
-        with mock.patch.object(jetlink_adapter, 'status') as st, mock.patch.object(jetlink_card, 'last_drive') as counts:
-          self.assertEqual(card_text(self.params), OFF_LINE)
-        st.assert_not_called()
-        counts.assert_not_called()
+    self.set_link(OFF)   # stored: unset is the iOS device link, the default
+    with mock.patch.object(jetlink_adapter, 'status') as st, mock.patch.object(jetlink_card, 'last_drive') as counts:
+      self.assertEqual(card_text(self.params), OFF_LINE)
+    st.assert_not_called()
+    counts.assert_not_called()
     self.assert_shareable(OFF_LINE)
 
   def test_a_link_left_off_imports_no_jetlink(self):
     # in a fresh interpreter under this test's params prefix: the card is built on every page load
+    self.set_link(OFF)
     probe = '\n'.join(['import sys', 'from openpilot.sunnypilot.sunnylink.jetlink_card import card_text', 'print(repr(card_text()))',
                        'print(sorted(m for m in sys.modules if m == "jetlink" or m.startswith("jetlink.")))'])
     env = {**os.environ, 'PYTHONPATH': os.pathsep.join([str(ROOT), *sys.path])}
@@ -135,9 +133,10 @@ class TestTheLine(CardTestCase):
     self.assertEqual(self.live(None, reason="jetlink failed to load"), SEP.join(["USB: no status", "jetlink failed to load"]))
 
   def test_a_link_this_build_refuses_says_why_and_never_asks_jetlink(self):
+    # off a comma 4 reason() says nothing: the iOS device link is the default there too, which no other device runs
     cases = [(WIFI, MICI, f"Wi-Fi: not running{SEP}{jetlink_adapter.WIFI_REFUSED}"),
-             (USB, 'comma tici', f"USB: not running{SEP}{jetlink_adapter.DEVICE_REFUSED}"),
-             (IOS, 'comma tici', f"iOS device: not running{SEP}{jetlink_adapter.DEVICE_REFUSED}")]
+             (USB, 'comma tici', "USB: not running"),
+             (IOS, 'comma tici', "iOS device: not running")]
     for mode, device, expected in cases:
       with self.subTest(mode=mode, device=device):
         self.set_link(mode)
@@ -212,6 +211,7 @@ class TestTheInjection(CardTestCase):
     log.exception.assert_called_once()
 
   def test_the_page_gets_the_line(self):
+    self.set_link(OFF)
     (row,) = jetlink_row(decoded_metadata())
     self.assertEqual(row['description'], OFF_LINE)
 

@@ -373,6 +373,7 @@ class TestJetlinkRemoteWrite(OpenpilotTestCase):
     monkeypatch.setattr(sunnylinkd, "params", params)
     keys = sorted(jetlink_adapter.REMOTE_BLOCKED)
     assert "JetlinkLink" in keys
+    assert "JetlinkLinkEffective" in keys, "the effective link is hardwared's alone"
     assert set(keys) == _jetlink_keys(params), "every declared jetlink key is refused, and every refused one declared"
     assert set(keys) <= sunnylinkd.BLOCKED_PARAMS
 
@@ -400,9 +401,12 @@ class TestJetlinkRemoteWrite(OpenpilotTestCase):
     """BackupManagerSP._apply_config restores only BACKUP keys; built without its PubMaster and API."""
     params = Params()
     params.put("JetlinkLink", 1, block=True)
+    params.put("JetlinkLinkEffective", 1, block=True)
     params.put_bool("IsMetric", False, block=True)
-    BackupManagerSP._apply_config(SimpleNamespace(params=params), {"JetlinkLink": _b64(2), "IsMetric": _b64(1)})  # ty: ignore[invalid-argument-type]
+    BackupManagerSP._apply_config(SimpleNamespace(params=params), {"JetlinkLink": _b64(2), "JetlinkLinkEffective": _b64(2),  # ty: ignore[invalid-argument-type]
+                                                                   "IsMetric": _b64(1)})
     assert params.get("JetlinkLink") == 1
+    assert params.get("JetlinkLinkEffective") == 1
     assert params.get_bool("IsMetric"), "the restore restored nothing, so the link staying put proves nothing"
 
 

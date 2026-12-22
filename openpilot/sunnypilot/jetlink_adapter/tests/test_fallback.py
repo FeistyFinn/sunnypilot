@@ -52,8 +52,16 @@ class FallbackTestCase(unittest.TestCase):
     self.assertEqual(jetlink_adapter._params_dir(), self.params_dir)
 
   def set_link(self, value) -> None:
-    # as params.cc stores an INT: its decimal text
+    # the owner's choice, as params.cc stores an INT: its decimal text
     (self.params_dir / jetlink_adapter.KEYS.link).write_bytes(str(value).encode())
+
+  def set_effective(self, value) -> None:
+    # what jetlink runs, as hardwared writes it; None is unset (undecided)
+    path = self.params_dir / jetlink_adapter.KEYS.effective
+    if value is None:
+      path.unlink(missing_ok=True)
+    else:
+      path.write_bytes(str(value).encode())
 
   def fresh_hooks(self):
     jetlink_adapter._hooks = None   # setUp's patch puts the worker's own back
@@ -96,14 +104,21 @@ class TestTheFallback(FallbackTestCase):
       with self.subTest(link=value):
         self.set_link(value)
         self.assertEqual(off.reason(), told)
-    self.set_link(1)
-    with mock.patch.object(jetlink_adapter, '_device_model', OTHER_DEVICE):
-      self.assertIsNone(off.reason())
+    for value in (1, 2):
+      self.set_link(value)
+      with mock.patch.object(jetlink_adapter, '_device_model', OTHER_DEVICE):
+        self.assertIsNone(off.reason())
+        self.assertIsNone(jetlink_adapter.reason())
 
   def test_the_module_hooks_call_this_processes_hooks(self):
     jetlink_adapter._hooks = jetlink_adapter._Off('why')
+    # the iOS device link (the default) chosen and released by hardwared: the hooks alone answer
+    self.set_link(2)
+    self.set_effective(2)
+    self.assertIs(jetlink_adapter.link_on(), True)
     model = object()
     self.assertIs(jetlink_adapter.should_run(True, None, None), False)
+    self.assertIs(jetlink_adapter.should_run(False, None, None), False)
     self.assertIsNone(jetlink_adapter.status())
     self.assertIs(jetlink_adapter.prepare(False), False)
     self.assertIs(jetlink_adapter.attach(model, object(), 1, 1), model)
@@ -153,9 +168,15 @@ class TestWithoutAUsableJetlink(FallbackTestCase):
     self.assertIs(type(made), jetlink_adapter._Off)
     self.assertEqual(made.why, why)
     for value in (1, 2):
-      self.set_link(value)
-      self.assertEqual(jetlink_adapter.reason(), why or None)
-      self.assertEqual(check_fallback(made, jetlink_adapter.HOOK_NAMES, link_on=jetlink_adapter.link_on), [])
+      # whatever hardwared decided: undecided, held, or the link: manager never starts jetlinkd for it
+      for effective in (None, 0, value):
+        with self.subTest(link=value, effective=effective):
+          self.set_link(value)
+          self.set_effective(effective)
+          self.assertEqual(jetlink_adapter.reason(), why or None)
+          self.assertEqual(check_fallback(made, jetlink_adapter.HOOK_NAMES, link_on=jetlink_adapter.link_on), [])
+          self.assertIs(jetlink_adapter.should_run(False, None, None), False)
+          self.assertIs(jetlink_adapter.should_run(True, None, None), False)
     # nobody who left the link off is told
     self.set_link(0)
     self.assertIsNone(jetlink_adapter.reason())

@@ -86,6 +86,7 @@ class JetlinkMiciTestCase(OpenpilotTestCase):
     self.cache = _FakeCache()
     self.addCleanup(jetlink_ui.set_cache, jetlink_ui.set_cache(self.cache))  # ty: ignore[invalid-argument-type]
     self.params = Params()
+    self.params.put(LINK_PARAM, OFF, block=True)  # stored: unset is the iOS device link, the default
     self.panel = JetlinkLayoutMici(self.params, clash=self.clash)
     picker = self.panel.picker
     assert picker is not None  # a comma 4: the panel has its picker

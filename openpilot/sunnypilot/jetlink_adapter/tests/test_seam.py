@@ -397,8 +397,8 @@ class TestHardwared(unittest.TestCase):
 
   def test_it_is_updated_on_every_published_loop(self):
     (update,) = calls(self.tree, 'update', 'jetlink_hw')
-    # hardwared's onroad state, its deduplicating setter (the unavailable alert), and alertmanager's direct one (the
-    # iOS device revert's alert, which the panel clears behind the deduplicating setter's back)
+    # hardwared's onroad state, its deduplicating setter (the unavailable alert), and alertmanager's direct one (once the
+    # iOS device revert's alert; no longer used, the line kept as it is)
     self.assertEqual([ast.unparse(a) for a in update.args], ['started_ts is not None', 'set_offroad_alert_if_changed', 'set_offroad_alert'])
     self.assertEqual(update.keywords, [])
     function(self.tree, 'set_offroad_alert_if_changed')
@@ -417,9 +417,9 @@ class TestHardwared(unittest.TestCase):
     self.assertLess(at(stmt), at(send))
 
   def test_it_gets_the_onroad_state_this_loop_publishes(self):
-    # the iOS device revert runs only offroad. Updated before hardwared decides onroad (the stores of started_ts), it
-    # would get the previous loop's state, so on the loop where onroad starts it could still revert while that loop's
-    # deviceState says started
+    # the effective link is decided on the loop where onroad starts, and held or released only offroad. Updated before
+    # hardwared decides onroad (the stores of started_ts), it would get the previous loop's state, so on the loop where
+    # onroad starts it would still wait for an address, or hold, while that loop's deviceState says started
     (update,) = calls(self.tree, 'update', 'jetlink_hw')
     (stmt,) = [s for s in self.loop.body if inside(s, update)]
     started = stores(self.loop, 'started_ts')
@@ -555,9 +555,11 @@ class TestLaunch(unittest.TestCase):
     self.assertEqual(sum('sudo' in line for line in self.code if 'jetlink' in line.lower()), 1)
 
   def test_the_boot_hold_reads_what_the_adapter_reads(self):
-    # the setting's file, the devicetree model, the comma 4's model name and the modes the adapter names
+    # the owner's choice (never the effective key, unset until hardwared decides), the devicetree model, the comma 4's
+    # model name and the modes the adapter names
     hold = self.hold()
     self.assertTrue(f'{self.PARAMS_DIR}/{jetlink_adapter.KEYS.link}' in hold)
+    self.assertFalse(jetlink_adapter.KEYS.effective in hold)
     self.assertTrue(f'tr -d \'\\0\' < {jetlink_adapter.DEVICETREE_MODEL};' in hold)
     self.assertTrue(f'= "{jetlink_adapter.SUPPORTED_MODEL}" ]' in hold)
     modes = '|'.join(str(jetlink_adapter.MODES.index(m)) for m in jetlink_adapter.PORT_MODES)

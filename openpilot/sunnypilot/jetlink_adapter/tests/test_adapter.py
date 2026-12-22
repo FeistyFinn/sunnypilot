@@ -67,8 +67,19 @@ class AdapterTestCase(OpenpilotTestCase):
     threads = threading.active_count()
     self.addCleanup(lambda: self.assertEqual(threading.active_count(), threads, threading.enumerate()))
 
-  def set_link(self, value: int) -> None:
-    Params().put(KEYS.link, value, block=True)
+  def set_link(self, value: int | None) -> None:
+    """The owner's choice (JetlinkLink); None removes it (unset: the default)."""
+    if value is None:
+      Params().remove(KEYS.link)
+    else:
+      Params().put(KEYS.link, value, block=True)
+
+  def set_effective(self, value: int | None) -> None:
+    """What jetlink runs (JetlinkLinkEffective), as hardwared alone writes it; None removes it (undecided)."""
+    if value is None:
+      Params().remove(KEYS.effective)
+    else:
+      Params().put(KEYS.effective, value, block=True)
 
   def no_jetson(self) -> None:
     """For a test whose hooks bind: jetlink's records and the port's sysfs files moved to files of this test's own,
@@ -131,10 +142,19 @@ class TestTheInterface(AdapterTestCase):
   def test_the_keys_are_stocks_without_a_model_manager_or_phone_charging(self):
     keys = Adapter().keys
     stock = Stock.KEYS
-    for field in ('link', 'offroad', 'progress', 'spec', 'fetch'):
+    for field in ('offroad', 'progress', 'spec', 'fetch'):
       self.assertEqual(getattr(keys, field), getattr(stock, field), field)
     # the host's pick drives; JetlinkChargePhone is not declared
     self.assertEqual((keys.big_model, keys.catalog, keys.select, keys.charge_phone), (None, None, None, None))
+
+  def test_jetlinks_link_setting_is_the_effective_key_and_the_choice_is_this_modules(self):
+    # jetlink (the owner, should_run, prepare, status) runs what hardwared decided; this module reads the owner's choice,
+    # stock's name for the setting
+    self.assertEqual(Adapter.KEYS.link, 'JetlinkLinkEffective')
+    self.assertEqual(Adapter().keys.link, KEYS.effective)
+    self.assertEqual(KEYS.link, 'JetlinkLink')
+    self.assertEqual(KEYS.link, Stock.KEYS.link)
+    self.assertEqual(jetlink_adapter.owner_config().keys.link, KEYS.effective)
 
 
 class TestParams(AdapterTestCase):
@@ -152,30 +172,68 @@ class TestParams(AdapterTestCase):
           self.assertEqual(Adapter().params_dir(), Path(root) / prefix)
 
   def test_the_owner_reads_what_params_wrote(self):
-    # jetlink reads the setting raw, as a file by params.cc's format: the Wi-Fi refusal is this module's, not jetlink's
+    # jetlink reads its setting raw, as a file by params.cc's format: the effective key, never the owner's choice (set to
+    # another mode each time, so a read of the wrong key fails). The Wi-Fi refusal is this module's, not jetlink's
     params = Params()
     settings = Settings(FileParams(jetlink_adapter.owner_config().params_dir), Adapter().keys)
+    self.assertIsNone(params.get(KEYS.effective))
+    self.assertEqual((settings.mode(), jetlink_adapter._effective_mode()), ('off', None))
+    for i, mode in enumerate(jetlink_adapter.MODES):
+      params.put(KEYS.effective, i, block=True)
+      params.put(KEYS.link, (i + 1) % len(jetlink_adapter.MODES), block=True)
+      self.assertEqual(settings.mode(), mode)
+      self.assertEqual(jetlink_adapter._effective_mode(), mode)
     for i, mode in enumerate(jetlink_adapter.MODES):
       params.put(KEYS.link, i, block=True)
-      self.assertEqual(settings.mode(), mode)
       self.assertEqual(jetlink_adapter._link_mode(), mode)
     for parked in (True, False):
       params.put_bool(KEYS.offroad, parked, block=True)
       self.assertEqual(settings.offroad(), parked)
 
+  def test_unset_the_choice_is_the_default_and_the_effective_key_undecided(self):
+    params = Params()
+    params.remove(KEYS.link)
+    params.remove(KEYS.effective)
+    self.assertEqual(jetlink_adapter._link_mode(), 'ios')
+    self.assertEqual(jetlink_adapter.MODES.index(jetlink_adapter.DEFAULT_MODE), params.get_default_value(KEYS.link))
+    self.assertIs(jetlink_adapter.link_on(), True)
+    self.assertIsNone(jetlink_adapter._effective_mode())
+    # junk reads as off for the choice, undecided for the effective key (hardwared decides it again)
+    for junk in (b'', b'x', b'9', b'-1'):
+      with self.subTest(junk=junk):
+        for key in (KEYS.link, KEYS.effective):
+          (jetlink_adapter._params_dir() / key).write_bytes(junk)
+        self.assertEqual(jetlink_adapter._link_mode(), 'off')
+        self.assertIsNone(jetlink_adapter._effective_mode())
+
   def test_every_key_is_declared_with_its_type(self):
-    types = {'link': ParamKeyType.INT, 'offroad': ParamKeyType.BOOL}
+    types = {'link': ParamKeyType.INT, 'effective': ParamKeyType.INT, 'offroad': ParamKeyType.BOOL}
     params = Params()
     for field, key in KEYS._asdict().items():
       self.assertEqual(params.get_type(key), types.get(field, ParamKeyType.JSON), key)
     for key in jetlink_adapter.OFFROAD_ALERTS:
       self.assertEqual(params.get_type(key), ParamKeyType.JSON, key)
-    self.assertEqual(params.get_default_value(KEYS.link), 0)
+    # the iOS device link is the default; the effective key has none, so it is unset until hardwared decides it
+    self.assertEqual(params.get_default_value(KEYS.link), 2)
+    self.assertEqual(jetlink_adapter.MODES[params.get_default_value(KEYS.link)], 'ios')
+    self.assertIsNone(params.get_default_value(KEYS.effective))
+
+  def test_the_choice_persists_and_the_effective_key_is_cleared_at_every_manager_start(self):
+    flagged = {flag: {k.decode() for k in Params().all_keys(flag)}
+               for flag in (ParamKeyFlag.PERSISTENT, ParamKeyFlag.CLEAR_ON_MANAGER_START, ParamKeyFlag.BACKUP)}
+    self.assertTrue(KEYS.link in flagged[ParamKeyFlag.PERSISTENT])
+    self.assertNotIn(KEYS.link, flagged[ParamKeyFlag.CLEAR_ON_MANAGER_START])
+    self.assertTrue(KEYS.effective in flagged[ParamKeyFlag.CLEAR_ON_MANAGER_START])
+    self.assertNotIn(KEYS.effective, flagged[ParamKeyFlag.PERSISTENT])
+    for key in (KEYS.link, KEYS.effective):
+      self.assertNotIn(key, flagged[ParamKeyFlag.BACKUP])
 
   def test_every_jetlink_key_is_blocked_remotely_and_none_is_backed_up(self):
     declared = {k.decode() for k in Params().all_keys()}
     jetlinks = {k for k in declared if k.startswith(('Jetlink', 'Offroad_Jetlink'))}
-    self.assertEqual(len(jetlinks), 6, jetlinks)
+    # the choice, the effective key, progress, fetch, spec and both alerts (the old revert's is still declared)
+    self.assertEqual(len(jetlinks), 7, jetlinks)
+    self.assertTrue(KEYS.effective in jetlinks)
     self.assertEqual(jetlink_adapter.REMOTE_BLOCKED, jetlinks)
     self.assertNotIn(KEYS.offroad, jetlink_adapter.REMOTE_BLOCKED)
     backed_up = {k.decode() for k in Params().all_keys(ParamKeyFlag.BACKUP)}
@@ -202,7 +260,7 @@ class TestTheLinkModes(AdapterTestCase):
 
   def test_only_usb_and_ios_run_on_a_comma_4(self):
     for value, on, why in ((0, False, None), (1, True, None), (2, True, None), (3, False, jetlink_adapter.WIFI_REFUSED),
-                           (4, False, None), (-1, False, None)):
+                           (4, False, None), (-1, False, None), (None, True, None)):
       with self.subTest(link=value):
         self.set_link(value)
         self.assertIs(jetlink_adapter.link_on(), on)
@@ -212,29 +270,34 @@ class TestTheLinkModes(AdapterTestCase):
   def test_the_wifi_link_is_refused_at_every_hook(self):
     self.no_jetson()
     self.set_link(3)
+    # hardwared writes 0 for it; were the effective key ever 3, jetlink would run the Wi-Fi link
+    self.set_effective(3)
     self.assertEqual(jetlink_adapter.reason(), "Wi-Fi link mode is disabled on this build")
     self.assert_refused()
     # what the status() gate hides: jetlink, which runs the Wi-Fi link, would show it as on
     self.assertTrue(jetlink_adapter.hooks().status().enabled)
 
-  def test_any_other_device_is_refused_and_told_why(self):
+  def test_any_other_device_is_refused_and_told_nothing(self):
+    # the iOS device link is the default, which no other device can run: no comma 3X shows an alert for it
     self.no_jetson()
     for model in (OTHER_DEVICE, ''):
-      for value in (1, 2):
+      for value in (None, 1, 2):
         with self.subTest(model=model, link=value), mock.patch.object(jetlink_adapter, '_device_model', model), \
              mock.patch.object(jetlink_adapter, '_hooks', None):
           self.assertFalse(jetlink_adapter.supported_device())
           self.set_link(value)
+          # hardwared writes no effective key off a comma 4: were one there, jetlink would run it
+          self.set_effective(value if value is not None else 2)
           self.assertIs(jetlink_adapter.link_holds_port(), False)
-          self.assertEqual(jetlink_adapter.reason(), "Jetlink is supported on the comma 4 only in this fork")
+          self.assertIsNone(jetlink_adapter.reason())
+          self.assertIsNone(jetlink_adapter.held())
           self.assert_refused()
           # jetlink knows nothing of the device: it would show a link that is on and holds the port
           self.assertTrue(jetlink_adapter.hooks().status().holds_port)
       with mock.patch.object(jetlink_adapter, '_device_model', model):
-        self.set_link(3)
-        self.assertEqual(jetlink_adapter.reason(), jetlink_adapter.WIFI_REFUSED)
-        self.set_link(0)
-        self.assertIsNone(jetlink_adapter.reason())
+        for value in (3, 0):
+          self.set_link(value)
+          self.assertIsNone(jetlink_adapter.reason())
 
   def test_the_status_is_jetlinks_only_for_a_link_this_fork_runs(self):
     self.no_jetson()
@@ -243,6 +306,7 @@ class TestTheLinkModes(AdapterTestCase):
         with self.subTest(device=device, mode=mode), mock.patch.object(jetlink_adapter, '_device_model', device), \
              mock.patch.object(jetlink_adapter, '_hooks', None):
           self.set_link(value)
+          self.set_effective(value)   # as hardwared mirrors it, or releases the iOS device link
           status = jetlink_adapter.status()
           if device == MICI and mode in PORT_MODES:
             self.assertIsInstance(status, jl_status.Status)
@@ -254,9 +318,10 @@ class TestTheLinkModes(AdapterTestCase):
     # a hook line may name its arguments: jetlink's seam check accepts attach(model, small=..., cam_w=..., cam_h=...)
     self.no_jetson()
     small, model = object(), object()
-    for value in (0, 1, 3):
+    for value, effective in ((0, 0), (1, 1), (3, 0)):
       with self.subTest(link=value), mock.patch.object(jetlink_adapter, '_hooks', None):
         self.set_link(value)
+        self.set_effective(effective)   # hardwared's mirror
         self.assertIsInstance(jetlink_adapter.hooks(), jl_hooks.Hooks)
         self.assertIs(jetlink_adapter.attach(model, small=small, cam_w=1344, cam_h=760), model)
         self.assertIs(jetlink_adapter.attach(model=model, small=small, cam_w=1344, cam_h=760), model)
@@ -266,9 +331,10 @@ class TestTheLinkModes(AdapterTestCase):
         self.assertIs(jetlink_adapter.shutdown_step(should_shutdown=True, reason='x'), True)
         self.assertIsInstance(jetlink_adapter.swap_events(tick_s=0.01), jl_hooks.SwapTracker)
 
-  def test_prepare_says_no_with_the_link_off_or_unset(self):
+  def test_prepare_says_no_with_the_link_off_unset_or_held(self):
     # modeld's prepare() through the real Hooks, with all else ready (a gadget, a built warp, the GPU's init stubbed):
-    # only the setting stands between it and a yes, as the USB link's yes shows
+    # only the settings stand between it and a yes: the owner's choice on, and the effective key a mode that holds the
+    # port (unset until hardwared decides, 0 while it holds the iOS device link)
     self.no_jetson()
     init_device = mock.Mock()
     for patch in (mock.patch.object(gadget, 'link_configured', return_value=True),
@@ -276,15 +342,45 @@ class TestTheLinkModes(AdapterTestCase):
                   mock.patch('jetlink.openpilot.warp.init_device', init_device)):
       patch.start()
       self.addCleanup(patch.stop)
-    for value in (None, 0, 1):
-      with self.subTest(link=value), mock.patch.object(jetlink_adapter, '_hooks', None):
-        if value is None:
-          Params().remove(KEYS.link)
-        else:
-          self.set_link(value)
+    yes = 0
+    for choice, effective, joins in ((0, None, False), (0, 0, False), (0, 1, False), (1, None, False), (1, 0, False), (1, 1, True),
+                                     (2, None, False), (2, 0, False), (2, 2, True), (None, None, False), (None, 2, True)):
+      with self.subTest(choice=choice, effective=effective), mock.patch.object(jetlink_adapter, '_hooks', None):
+        self.set_link(choice)
+        self.set_effective(effective)
         self.assertIsInstance(jetlink_adapter.hooks(), jl_hooks.Hooks)
-        self.assertIs(jetlink_adapter.prepare(False), value == 1)
-        self.assertEqual(init_device.call_count, int(value == 1))
+        self.assertIs(jetlink_adapter.prepare(False), joins)
+        yes += joins
+        self.assertEqual(init_device.call_count, yes)
+
+  def test_jetlink_runs_what_hardwared_decided(self):
+    # end to end, as the owner, manager and modeld meet it: real Params, read through jetlink's own Settings over this
+    # adapter's keys, and jetlink's enabled() behind should_run. The iOS device link chosen, on a comma 4, no chestnut
+    self.no_jetson()
+    settings = Settings(FileParams(jetlink_adapter.owner_config().params_dir), Adapter().keys)
+    for choice in (2, None):
+      for effective, mode in ((None, 'off'), (0, 'off'), (2, 'ios')):
+        with self.subTest(choice=choice, effective=effective), mock.patch.object(jetlink_adapter, '_hooks', None):
+          self.set_link(choice)
+          self.set_effective(effective)
+          self.assertEqual(settings.mode(), mode)
+          self.assertIs(jetlink_adapter.link_on(), True)
+          self.assertIs(jetlink_adapter.hooks()._jetlink().enabled(), mode == 'ios')
+          self.assertIs(jetlink_adapter.should_run(False, Params(), None), mode == 'ios')
+          self.assertIs(jetlink_adapter.should_run(True, Params(), None), mode == 'ios')
+          # held or not, the link keeps the port (ADB off) and no alert: jetlink's reason is of what it runs
+          self.assertIs(jetlink_adapter.link_holds_port(), True)
+          self.assertIsNone(jetlink_adapter.reason())
+
+  def test_held_tells_the_panels_from_the_keys(self):
+    for choice, effective, held in ((2, None, 'checking'), (None, None, 'checking'), (2, 0, 'held'), (2, 2, None), (2, 1, None),
+                                    (1, None, None), (1, 0, None), (0, None, None), (0, 0, None), (3, 0, None)):
+      with self.subTest(choice=choice, effective=effective):
+        self.set_link(choice)
+        self.set_effective(effective)
+        self.assertEqual(jetlink_adapter.held(), held)
+        with mock.patch.object(jetlink_adapter, '_device_model', OTHER_DEVICE):
+          self.assertIsNone(jetlink_adapter.held())
 
   def test_the_device_is_read_off_the_devicetree_once(self):
     with tempfile.TemporaryDirectory() as tmp:
@@ -455,12 +551,16 @@ class TestTheOwner(AdapterTestCase):
       for device in (MICI, OTHER_DEVICE):
         for i, mode in enumerate(jetlink_adapter.MODES):
           params.put(KEYS.link, i, block=True)
-          for started in (False, True):
-            with self.subTest(device=device, mode=mode, started=started), mock.patch.object(jetlink_adapter, '_hooks', None), \
-                 mock.patch.object(jetlink_adapter, '_device_model', device):
-              self.assertIs(owner.should_run(started, params, None), device == MICI and mode in PORT_MODES)
+          # the effective key as hardwared leaves it: undecided, held or mirrored off, or a link
+          for effective in (None, 0, 1, 2):
+            self.set_effective(effective)
+            for started in (False, True):
+              with self.subTest(device=device, mode=mode, effective=effective, started=started), \
+                   mock.patch.object(jetlink_adapter, '_hooks', None), mock.patch.object(jetlink_adapter, '_device_model', device):
+                self.assertIs(owner.should_run(started, params, None), device == MICI and mode in PORT_MODES and effective in (1, 2))
     # fresh hooks: jetlink holds a chestnut's answer for a while
     params.put(KEYS.link, 1, block=True)
+    self.set_effective(1)
     with mock.patch.object(jetlink_adapter, '_hooks', None), \
          mock.patch('openpilot.selfdrive.modeld.helpers.chestnut_present', return_value=True):
       self.assertIs(owner.should_run(False, params, None), False)
@@ -561,16 +661,21 @@ class TestWithoutAUsableJetlink(AdapterTestCase):
   the link off, even with the link turned on, on a comma 4. The in-process cases are test_fallback.py's."""
 
   def test_without_a_checkout_every_hook_is_the_link_off(self):
+    # the USB link and the iOS device link (the default), whatever hardwared decided
     code = f'''
 import sys
 sys.modules['jetlink'] = None
 from openpilot.common.params import Params
 from openpilot.sunnypilot import jetlink_adapter as a
 a._device_model = {MICI!r}
-Params().put("JetlinkLink", 1, block=True)
-assert a.link_on() and type(a.hooks()) is a._Off, a.hooks()
-assert not a.should_run(False, None, None) and not a.should_run(True, None, None)
-assert a.status() is None and a.reason() is None
+params = Params()
+for choice in (1, 2):
+  for effective in (None, 0, choice):
+    params.put("JetlinkLink", choice, block=True)
+    params.remove("JetlinkLinkEffective") if effective is None else params.put("JetlinkLinkEffective", effective, block=True)
+    assert a.link_on() and type(a.hooks()) is a._Off, a.hooks()
+    assert not a.should_run(False, None, None) and not a.should_run(True, None, None), (choice, effective)
+    assert a.status() is None and a.reason() is None
 assert not a.prepare(False) and a.attach('model', object(), 1, 1) == 'model' and not a.handed_over('model')
 assert not a.shutdown_step(False, 'test') and a.shutdown_step(True, 'test')
 assert a.swap_events(0.01) is None and a.ios_subnet() is None

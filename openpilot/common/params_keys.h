@@ -239,9 +239,12 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"BackupManager_CreateBackup", {PERSISTENT, BOOL}},
     {"BackupManager_RestoreVersion", {PERSISTENT, STRING}},
 
-    // VTB: jetlink (big driving model on a USB-attached host). JetlinkLink: 0 off, 1 USB, 2 iOS device; 3 (Wi-Fi)
-    // is refused by the adapter. Deliberately NOT BACKUP: a sunnylink restore must never re-arm the link.
-    {"JetlinkLink", {PERSISTENT, INT, "0"}},
+    // VTB: jetlink (big driving model on a USB-attached host). JetlinkLink, the owner's choice: 0 off, 1 USB, 2 iOS
+    // device (the default); 3 (Wi-Fi) is refused by the adapter. JetlinkLinkEffective, what jetlink runs: written by
+    // hardwared alone (jetlink_hw), unset until it decides after each manager start. Deliberately NOT BACKUP: a
+    // sunnylink restore must never re-arm the link.
+    {"JetlinkLink", {PERSISTENT, INT, "2"}},
+    {"JetlinkLinkEffective", {CLEAR_ON_MANAGER_START, INT}},
     {"JetlinkProgress", {CLEAR_ON_MANAGER_START, JSON}},
     {"JetlinkFetch", {CLEAR_ON_MANAGER_START, JSON}},
     {"JetlinkSpec", {PERSISTENT, JSON}},

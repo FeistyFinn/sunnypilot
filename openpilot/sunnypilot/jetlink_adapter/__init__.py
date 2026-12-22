@@ -14,11 +14,19 @@ when jetlink is not checked out, is too old, or speaks another API.
 
 This fork runs jetlink on the comma 4 only, over the USB (1) or iOS device (2) link, and with stock modeld only (the
 default driving model). The Wi-Fi link (3) is refused: link_on() says off, so every hook answers as the link off, and
-reason() says why. So does it for any other device, whatever the setting. jetlink's hooks still answer status() and
+reason() says why. So does it for any other device, whatever the setting, and there reason() says nothing: the iOS
+device link is the default, which no other device can run. jetlink's hooks still answer status() and
 shutdown_step() with link_on() saying off (hooks.BINDS_WITH_LINK_OFF). status() is gated here, so a refused link
 never shows as on and holding the port. shutdown_step() stays jetlink's on purpose: it clears a power-off request this
 process did not write, and follows one still waiting when the link was turned off. With no Jetson on the port it
 answers as the link off does: False until a power-off is wanted, then True.
+
+Two keys: the owner's choice (JetlinkLink, KEYS.link), which this module reads (link_on(), reason(), the ADB interlock)
+and the boot hold in launch_chffrplus.sh too, and what jetlink runs (JetlinkLinkEffective, KEYS.effective), which
+Adapter hands jetlink as its link setting, so jetlinkd, modeld's prepare() and jetlink's status follow it. hardwared
+alone writes the second (system/hardware/jetlink_hw.py): the choice as it is, but the iOS device link held off while the
+comma's Wi-Fi is on that link's network. It is unset after each manager start until hardwared decides it, which jetlink
+reads as off. held() tells the panels.
 
 manager imports this module to build the process list, and runs it as jetlinkd, the resident gadget owner, which stays
 at about 10 MB for the whole drive. So the top level is the standard library only; everything else is imported where it
@@ -50,21 +58,28 @@ MODES = ('off', 'usb', 'ios', 'wifi')
 # the modes that hold the comma's USB port, as jetlink.openpilot.interface.PORT_MODES.
 # They are also the only modes this fork runs: wifi (3) is refused
 PORT_MODES = ('usb', 'ios')
+# the owner's choice when none is stored: params_keys.h's default for JetlinkLink
+DEFAULT_MODE = 'ios'
 
-# the params jetlink reads and writes, all declared in params_keys.h: jetlink's
-# Stock.KEYS names, without a model-manager slot (the host's pick drives) and
-# without charge_phone (JetlinkChargePhone is not declared, so an iOS device
-# is never asked to charge from the comma)
-_Keys = namedtuple('_Keys', 'link offroad progress spec fetch')
-KEYS = _Keys(link='JetlinkLink', offroad='IsOffroad', progress='JetlinkProgress', spec='JetlinkSpec', fetch='JetlinkFetch')
+# the params this fork declares for jetlink, all in params_keys.h. link is the
+# owner's choice and effective what jetlink runs (hardwared's, see the module
+# docstring): jetlink gets effective as its link setting (Adapter.KEYS), the
+# rest by jetlink's Stock.KEYS names, without a model-manager slot (the host's
+# pick drives) and without charge_phone (JetlinkChargePhone is not declared,
+# so an iOS device is never asked to charge from the comma)
+_Keys = namedtuple('_Keys', 'link effective offroad progress spec fetch')
+KEYS = _Keys(link='JetlinkLink', effective='JetlinkLinkEffective', offroad='IsOffroad', progress='JetlinkProgress',
+             spec='JetlinkSpec', fetch='JetlinkFetch')
 
-# the offroad alerts this fork raises for jetlink (alerts_offroad.json)
+# jetlink's offroad alerts (alerts_offroad.json). hardwared raises the first;
+# the second (the old revert's) is no longer raised, only still declared
 OFFROAD_ALERTS = ('Offroad_JetlinkUnavailable', 'Offroad_JetlinkIosReverted')
 
-# what sunnylink must never write: the setting is read live (a write mid-drive
-# would hand the big model back, or bring the iOS link's network up on any
-# Wi-Fi), and the rest is jetlink's own bookkeeping
-REMOTE_BLOCKED = frozenset({KEYS.link, KEYS.progress, KEYS.spec, KEYS.fetch, *OFFROAD_ALERTS})
+# what sunnylink must never write: both settings are read live (a write
+# mid-drive would hand the big model back, or bring the iOS link's network up
+# on any Wi-Fi; the effective one is hardwared's alone), and the rest is
+# jetlink's own bookkeeping
+REMOTE_BLOCKED = frozenset({KEYS.link, KEYS.effective, KEYS.progress, KEYS.spec, KEYS.fetch, *OFFROAD_ALERTS})
 
 # the one device this fork runs jetlink on, by its devicetree model: the comma 4
 SUPPORTED_MODEL = 'comma mici'
@@ -74,7 +89,8 @@ DEVICETREE_MODEL = Path('/sys/firmware/devicetree/base/model')
 # (jetlink-root.sh COMMA_PREFIX, which tests/test_ios_subnet.py pins)
 IOS_PREFIX = 24
 
-# the reasons this fork gives for a link it will not run, told only to someone who turned it on
+# the reasons this fork gives for a link it will not run, told only to someone who turned it on. DEVICE_REFUSED is no
+# longer reason()'s (no other device is told anything: the default link is one it cannot run), only a panel's to show
 WIFI_REFUSED = "Wi-Fi link mode is disabled on this build"
 DEVICE_REFUSED = "Jetlink is supported on the comma 4 only in this fork"
 CUSTOM_MODEL = "a custom (tinygrad) driving model is selected: jetlink needs the default model"
@@ -96,14 +112,31 @@ def _params_dir() -> Path:
 
 
 def _link_mode() -> str:
-  """The Jetlink setting as stored, one of MODES, as jetlink reads it: a file,
-  so it works with no jetlink at all. Unset, unreadable or out of range is
-  'off'. Not what this fork runs: link_on() says that."""
+  """The owner's choice (JetlinkLink) as stored, one of MODES, read as a file
+  by params.cc's format, so it works with no jetlink at all. Unset is the
+  default, DEFAULT_MODE, as manager writes it at start: the one rule for an
+  unset choice on this side. Unreadable or out of range is 'off'. Not what
+  this fork runs: link_on() says that, and _effective_mode() what jetlink
+  runs."""
   try:
     index = int((_params_dir() / KEYS.link).read_bytes())
+  except FileNotFoundError:
+    return DEFAULT_MODE
   except (OSError, ValueError):
     return 'off'
   return MODES[index] if 0 <= index < len(MODES) else 'off'
+
+
+def _effective_mode() -> str | None:
+  """What jetlink runs (JetlinkLinkEffective), one of MODES, read as a file as
+  jetlink reads it; None while hardwared has not decided it since manager
+  started (unset), which jetlink reads as 'off'. Unreadable or out of range is
+  None too, so hardwared decides it again."""
+  try:
+    index = int((_params_dir() / KEYS.effective).read_bytes())
+  except (OSError, ValueError):
+    return None
+  return MODES[index] if 0 <= index < len(MODES) else None
 
 
 def _read_device_model() -> str:
@@ -142,8 +175,22 @@ def link_on() -> bool:
 
 
 def link_holds_port() -> bool:
-  """Does the link hold the comma's USB port? Every mode this fork runs does."""
+  """Does the link hold the comma's USB port? Every mode this fork runs does,
+  by the owner's choice: held by hardwared included."""
   return link_on()
+
+
+def held() -> str | None:
+  """The iOS device link waiting on hardwared, for the panels: 'checking'
+  until hardwared has decided what jetlink runs since manager started, 'held'
+  while it holds the link off; None otherwise, a link not on iOS included.
+  The keys alone, so it reads the same through a hold's release timers."""
+  if _link_mode() != 'ios' or not link_on():
+    return None
+  effective = _effective_mode()
+  if effective is None:
+    return 'checking'
+  return 'held' if effective == 'off' else None
 
 
 def chestnut_cable(connected: bool | None = None) -> bool:
@@ -210,7 +257,10 @@ def _adapter_class():
   class Adapter(Stock):
     """jetlink.openpilot.interface.Openpilot over this fork: stock openpilot
     but for what follows."""
-    KEYS = Keys(**KEYS._asdict())
+    # jetlink's link setting is what it runs (hardwared's), never the owner's
+    # choice: jetlinkd, manager's should_run, modeld's prepare() and the
+    # status follow a hold. By field: jetlink's Keys has no `effective`
+    KEYS = Keys(link=KEYS.effective, offroad=KEYS.offroad, progress=KEYS.progress, spec=KEYS.spec, fetch=KEYS.fetch)
     # MADS's state rides on carControlSP
     IN_CONTROL_SERVICES = ('carState', 'carControl', 'carControlSP')
 
@@ -383,16 +433,19 @@ def status():
 
 def reason() -> str | None:
   """Why the link cannot run, told to someone who turned it on; None for a
-  link left off, or one that can run. This fork's refusals first (the Wi-Fi
-  setting, another device, a model stock modeld does not run), which jetlink
-  never hears of since link_on() keeps them off, then jetlink's own."""
+  link left off, or one that can run, and on any device but a comma 4: the
+  default (the iOS device link) is no one's choice there, so no comma 3X
+  shows an alert for it. This fork's refusals first (the Wi-Fi setting, a
+  model stock modeld does not run), which jetlink never hears of since
+  link_on() keeps them off, then jetlink's own, of what it runs: None while
+  hardwared holds the link off."""
+  if not supported_device():
+    return None
   mode = _link_mode()
   if mode == 'wifi':
     return WIFI_REFUSED
   if mode not in PORT_MODES:
     return None
-  if not supported_device():
-    return DEVICE_REFUSED
   if _custom_model_selected():
     return CUSTOM_MODEL
   return hooks().reason()
