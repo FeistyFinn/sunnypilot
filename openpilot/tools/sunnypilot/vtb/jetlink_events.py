@@ -17,8 +17,13 @@ logMonoTime ns, both as in events.jsonl; the record's own values are under `data
                    send none)
   send             jetlink's jetlinkSend: the link's send timings, about 1 Hz
   swap, demote,    this fork's own events (cloudlog jetlink_swap / jetlink_demote / jetlink_linklost / jetlink_offer
-  linklost, offer,   from selfdrived, jetlink_ios_reverted from hardwared): who was in control, how long the big
-  ios_reverted       model had driven, the drop rate
+  linklost, offer,   from selfdrived, jetlink_ios_reverted from hardwared, an event only OLD routes carry): who was in
+  ios_reverted       control, how long the big model had driven, the drop rate
+  link_held,         hardwared's hold on the iOS device link (the effective key JetlinkLinkEffective, which it holds at
+  link_released,       off while the comma's Wi-Fi clashes with the link's network): held (`why` wifi / no_subnet),
+  link_clash_onroad,   released (`why` wifi_other / wifi_none), the clash seen onroad (no hold then), and
+  link_state           link_state, about 5 s after each onroad start: choice, effective (None = undecided), held,
+                       wifi (None when the choice is not iOS), uptime
   hand_back        jetlink's reason for a hand-back: `reason` lost (the link dropped) / behind (the host fell behind) /
                    not_finite (a NaN or inf output) / not_up (a built model failed to come up), the USB port's state
                    then, and the drive's drop / lag counts so far
@@ -41,6 +46,9 @@ logMessage only: errorLogMessage repeats the error-level lines. The line formats
 (the jetlink_repo submodule); a format jetlink changes reads as `note`, never as a wrong number. Nothing is dropped
 unseen: per segment, records + unparsed + unmatched == the logMessage lines that mention jetlink (transcribe_events'
 `jetlink_log_lines`).
+
+Schema 2 adds the four link_* records above and the route-level `link` readout in route_counts (see _link_readout:
+whether the drive started held, and why); schema 1 sidecars are redone by the next --all.
 
 Idempotent like transcribe_events: a route is skipped only if every segment's sidecar is current (same schema, rlog
 size + mtime); otherwise the whole route is redone in one pass. Tolerant: a segment with no jetlink lines gets a
@@ -75,14 +83,16 @@ from openpilot.tools.lib.logreader import LogReader
 from openpilot.tools.sunnypilot.vtb import logio
 from openpilot.tools.sunnypilot.vtb.live_watch import resolve_replay
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 EXIT_NOT_OFFROAD = 3  # the comma stopped being confirmed offroad mid-run (the rest was NOT decoded)
 _JSONL = "jetlink.jsonl"
 _META = "jetlink.meta.json"
 
 # structured cloudlog events -> record names: jetlink's own (modeld) and this fork's (selfdrived, hardwared)
 STRUCTURED = {"jetlinkTelemetry": "telemetry", "jetlinkSend": "send", "jetlink_swap": "swap", "jetlink_demote": "demote",
-              "jetlink_linklost": "linklost", "jetlink_offer": "offer", "jetlink_ios_reverted": "ios_reverted"}
+              "jetlink_linklost": "linklost", "jetlink_offer": "offer", "jetlink_ios_reverted": "ios_reverted",
+              "jetlink_link_held": "link_held", "jetlink_link_released": "link_released",
+              "jetlink_link_clash_onroad": "link_clash_onroad", "jetlink_link_state": "link_state"}
 # jetlink's demote reasons, as its log says them (jetlink/openpilot/joining.py LOST / BEHIND / BAD_OUTPUT / NOT_UP)
 REASONS = {"lost jetlink": "lost", "jetlink fell behind": "behind", "jetlink output not finite": "not_finite",
            "could not bring up the large model": "not_up"}
@@ -211,6 +221,24 @@ def _add(tot: dict, seg: dict) -> None:
     tot[k] += seg[k]
 
 
+def _link_readout(records: list[dict]) -> dict:
+  """The route's link-hold readout from its records (timeline order): `started_held` is True when the first link_state
+  (the iOS choice's decision, about 5 s after the onroad start) says the effective link was off (a mode string 'off' or
+  0), False when it was anything else, None when the route has none (an old route, or the link left off); `why` is
+  the latest link_held at or before that state (else the route's first), None when none was logged."""
+  states = [r for r in records if r["event"] == "link_state"]
+  if not states:
+    return {"started_held": None, "why": None}
+  first = states[0]
+  eff = first["data"].get("effective")
+  held = eff in ("off", 0) and eff is not False
+  holds = [r for r in records if r["event"] == "link_held"]
+  before = [r for r in holds if r["mono"] <= first["mono"]]
+  pick = before[-1] if before else (holds[0] if holds else None)
+  return {"started_held": held, "why": pick["data"].get("why") if (held and pick) else None,
+          "choice": first["data"].get("choice"), "wifi": first["data"].get("wifi")}
+
+
 def _public(tot: dict) -> dict:
   return {**{k: v for k, v in tot.items() if k != "fallback_ms"}, "fallback_ms": _ms(tot["fallback_ms"])}
 
@@ -229,6 +257,7 @@ def decode_route(route: str, force: bool = False, device: str | None = None, not
   route_t0 = None
   route_tot = _new_totals()
   outputs: list[tuple[str, str, list[dict]]] = []
+  route_records: list[dict] = []
   for seg_idx, rlog in enumerate(paths):
     sd = _seg_dir(rlog)
     if not_offroad():
@@ -275,10 +304,11 @@ def decode_route(route: str, force: bool = False, device: str | None = None, not
     seg_t = round((seg_mono0 - route_t0) / 1e9, 3) if (seg_mono0 is not None and route_t0 is not None) else 0.0
     records.append({"event": "segment_summary", "seg": os.path.basename(sd), "seg_idx": seg_idx, "t": seg_t,
                     "mono": seg_mono0, **_public(seg)})
+    route_records += records
     _add(route_tot, seg)
     outputs.append((sd, rlog, records))
 
-  route_counts = _public(route_tot)
+  route_counts = {**_public(route_tot), "link": _link_readout(route_records)}
   for sd, rlog, records in outputs:
     _write_sidecar(sd, rlog, records, {"route": route, "seg": os.path.basename(sd), "device": dev_name,
                                        "route_counts": route_counts})
@@ -306,10 +336,15 @@ def describe(counts: dict | None) -> str:
   odd = f"unparsed {counts.get('unparsed', 0)}, unmatched {counts.get('unmatched', 0)}"
   if not c and not counts.get("big_frames"):
     return f"no jetlink records, no big-model frames ({counts.get('model_frames', 0)} modelV2; {odd})"
+  link = counts.get("link") or {}
+  hold = ""
+  if c.get("link_held") or c.get("link_released") or link.get("started_held"):
+    start = f"; started held ({link.get('why') or 'why unknown'})" if link.get("started_held") else ""
+    hold = f"link holds {c.get('link_held', 0)} / releases {c.get('link_released', 0)}{start}, "
   hb = ", ".join(f"{k} {v}" for k, v in counts.get("hand_backs", {}).items() if v) or "none"
   fb = counts.get("fallback_ms") or {}
   return (f"big model {counts.get('big_frames', 0)}/{counts.get('model_frames', 0)} frames; swaps {c.get('swap', 0)}, " +
-          f"hand-backs {hb}, link-lost {c.get('linklost', 0)}, load-failed {c.get('load_failed', 0)}, " +
+          f"hand-backs {hb}, {hold}link-lost {c.get('linklost', 0)}, load-failed {c.get('load_failed', 0)}, " +
           f"fallback frames {fb.get('n', 0)} (p50 {fb.get('p50')} / max {fb.get('max')} ms), " +
           f"telemetry {c.get('telemetry', 0)}, {odd}")
 

@@ -137,6 +137,17 @@ class TestClassify(unittest.TestCase):
                      ("ios_reverted", {"link_from": 2, "link_to": 1}))
     self.assertIsNone(je.classify({"event": "somethingElse"}))
 
+  def test_link_hold_events(self):
+    for event, data, record in (
+      ("jetlink_link_held", {"why": "wifi"}, "link_held"), ("jetlink_link_held", {"why": "no_subnet"}, "link_held"),
+      ("jetlink_link_released", {"why": "wifi_other"}, "link_released"), ("jetlink_link_released", {"why": "wifi_none"}, "link_released"),
+      ("jetlink_link_clash_onroad", {}, "link_clash_onroad"),
+      ("jetlink_link_state", {"choice": "ios", "effective": "off", "held": "held", "wifi": "link_subnet", "uptime": 5.1}, "link_state"),
+      ("jetlink_link_state", {"choice": "usb", "effective": None, "held": None, "wifi": None, "uptime": 5.0}, "link_state"),
+    ):
+      with self.subTest(event=event, data=data):
+        self.assertEqual(je.classify({"event": event, **data}), (record, data))
+
   def test_other_lines(self):
     self.assertEqual(je.classify("jetlink: a line jetlink added later"), ("note", {"text": "jetlink: a line jetlink added later"}))
     self.assertEqual(je.classify("jetlink load failed"), ("load_failed", {"text": "jetlink load failed"}))
@@ -186,6 +197,30 @@ class TestDecodeRoute(OpenpilotTestCase):
     self.assertEqual(meta["schema"], je.SCHEMA_VERSION)
     self.assertEqual(meta["route_counts"]["counts"], {"swap": 1, "telemetry": 1, "fallback_frame": 1, "hand_back": 1, "linklost": 1})
     self.assertEqual(meta["route_counts"]["big_frames"], 2)
+
+  def test_link_hold_readout(self, tmp_path):
+    state = {"event": "jetlink_link_state", "choice": "ios", "effective": "off", "held": "held", "wifi": "link_subnet", "uptime": 5.0}
+    _write_seg(tmp_path, 0, [_model(0.05, False), _log(1.0, {"event": "jetlink_link_held", "why": "wifi"}, "INFO"),
+                             _log(5.0, state, "INFO")])
+    _write_seg(tmp_path, 1, [_log(70.0, {"event": "jetlink_link_released", "why": "wifi_other"}, "INFO"),
+                             _log(71.0, {"event": "jetlink_link_clash_onroad"}, "INFO")])
+    r = je.decode_route(str(tmp_path))
+    counts = r["route_counts"]
+    self.assertEqual(counts["counts"], {"link_held": 1, "link_state": 1, "link_released": 1, "link_clash_onroad": 1})
+    self.assertEqual(counts["link"], {"started_held": True, "why": "wifi", "choice": "ios", "wifi": "link_subnet"})
+    text = je.describe(counts)
+    assert "link holds 1 / releases 1; started held (wifi)" in text, text
+
+  def test_link_hold_readout_not_held_and_absent(self):
+    rec = lambda eff, mono: {"event": "link_state", "mono": mono, "data": {"choice": "ios", "effective": eff, "wifi": "other"}}  # noqa: E731
+    self.assertEqual(je._link_readout([]), {"started_held": None, "why": None})
+    self.assertFalse(je._link_readout([rec("ios", 1)])["started_held"])
+    self.assertFalse(je._link_readout([rec(None, 1)])["started_held"])     # undecided is not held
+    self.assertTrue(je._link_readout([rec("off", 1)])["started_held"])
+    self.assertTrue(je._link_readout([rec(0, 1)])["started_held"])
+    self.assertIsNone(je._link_readout([rec("off", 1)])["why"])            # held with no link_held logged: why unknown
+    hold = lambda why, mono: {"event": "link_held", "mono": mono, "data": {"why": why}}  # noqa: E731
+    self.assertEqual(je._link_readout([hold("wifi", 0), rec("off", 5), hold("no_subnet", 9)])["why"], "wifi")
 
   def test_no_jetlink_line_goes_missing(self, tmp_path):
     # jetlink's own exception when it cannot load at all: no "jetlink: " prefix, a traceback in exc_info

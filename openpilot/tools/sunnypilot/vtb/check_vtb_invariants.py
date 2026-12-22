@@ -17,7 +17,15 @@ guards a failure that an upstream sync has produced SILENTLY before -- CI green,
                       the map kept an unspecified one); exactly one TeslaMadsScreenButton, TeslaRightScrollTiltLeft and
                       TeslaRightScrollTiltRight (the MADS button params); and, once the tree carries
                       jetlink (its adapter, or the submodule in .gitmodules), exactly one JetlinkLink, never BACKUP (a
-                      restore must not re-arm the link), with the jetlink entry declared, and kept last, in .gitmodules.
+                      restore must not re-arm the link), default "2" (the iOS device link), with the jetlink entry
+                      declared, and kept last, in .gitmodules; exactly one JetlinkLinkEffective (what jetlink runs,
+                      written by hardwared), CLEAR_ON_MANAGER_START and never PERSISTENT or BACKUP (a hold must never
+                      outlive a manager start, nor be restored).
+  jetlink alert       no `Offroad_JetlinkIosReverted` in production code: hardwared holds the link instead of reverting
+                      the owner's choice, so that alert is gone. PRODUCTION code = the tracked source files under
+                      openpilot/ (.py .h .cc .json .yaml .yml .capnp .sh .js) outside tests: a `tests/` directory and
+                      `test_*` / `*_test.py` files may name it (to assert it is absent), and so may the
+                      `jetlink_ios_reverted` EVENT old routes carry (a different string) and notes/docs (not scanned).
   MADS divergence     the `>=` touch-point match (a VTB DIVERGENCE from upstream's `==`, confirmed on the car) in the
                       opendbc safety mode, its carstate twin and the panda test, the tests that lock it present and
                       upstream's `==` test absent. Taking upstream's side of that conflict reverts the storm fix. Also
@@ -59,6 +67,10 @@ PARAM_RE = re.compile(r'^\s*\{"([^"]+)",\s*\{([^}]*)\}', re.MULTILINE)
 EXACTLY_ONE = ("TeslaMadsScreenButton", "TeslaRightScrollTiltLeft", "TeslaRightScrollTiltRight")
 JETLINK_PATH = "jetlink_repo"
 JETLINK_PARAM = "JetlinkLink"
+JETLINK_EFFECTIVE = "JetlinkLinkEffective"
+JETLINK_DEFAULT = '"2"'                       # the owner's choice defaults to the iOS device link
+RETIRED_ALERT = "Offroad_JetlinkIosReverted"
+ALERT_SUFFIXES = (".py", ".h", ".cc", ".json", ".yaml", ".yml", ".capnp", ".sh", ".js")
 # the adapter: a tree that has it carries jetlink, whatever a conflict resolution left in .gitmodules
 JETLINK_ADAPTER = "openpilot/sunnypilot/jetlink_adapter/__init__.py"
 
@@ -306,9 +318,40 @@ def check_params(root: str) -> list[str]:
       errors.append(f"params: the tree carries jetlink but {JETLINK_PARAM} is not registered in {PARAMS_KEYS}")
     if jetlink and jetlink[-1] != len(sections) - 1:
       errors.append(f"params: the {JETLINK_PATH} entry is not the last submodule in .gitmodules (keep it last)")
+    if counts[JETLINK_EFFECTIVE] == 0:
+      errors.append(f"params: the tree carries jetlink but {JETLINK_EFFECTIVE} is not registered in {PARAMS_KEYS}")
   for key, attrs in entries:
     if key == JETLINK_PARAM and "BACKUP" in attrs:
       errors.append(f"params: {JETLINK_PARAM} carries BACKUP in {PARAMS_KEYS}: a settings restore could re-arm the link")
+    if key == JETLINK_PARAM and attrs.split(",")[-1].strip() != JETLINK_DEFAULT:
+      errors.append(f"params: {JETLINK_PARAM} default is not {JETLINK_DEFAULT} (the iOS device link) in {PARAMS_KEYS}")
+    if key == JETLINK_EFFECTIVE:
+      flags = {f.strip() for f in attrs.split(",")[0].split("|")}
+      if "CLEAR_ON_MANAGER_START" not in flags:
+        errors.append(f"params: {JETLINK_EFFECTIVE} is not CLEAR_ON_MANAGER_START in {PARAMS_KEYS}: a hold would outlive a manager start")
+      if flags & {"PERSISTENT", "BACKUP"}:
+        errors.append(f"params: {JETLINK_EFFECTIVE} carries PERSISTENT or BACKUP in {PARAMS_KEYS}: a hold must not be stored or restored")
+  return errors
+
+
+def _is_test_file(rel: str) -> bool:
+  name = os.path.basename(rel)
+  return "/tests/" in rel or name.startswith("test_") or name.endswith("_test.py")
+
+
+def check_jetlink_alert(root: str, files: list[str]) -> list[str]:
+  """No production file under openpilot/ names the retired Offroad_JetlinkIosReverted alert (scope: the module docstring)."""
+  errors: list[str] = []
+  for rel in files:
+    if not rel.endswith(ALERT_SUFFIXES) or _is_test_file(rel) or rel.endswith("/check_vtb_invariants.py"):
+      continue
+    try:
+      with open(os.path.join(root, rel), encoding="utf-8", errors="ignore") as f:
+        for n, line in enumerate(f, 1):
+          if RETIRED_ALERT in line:
+            errors.append(f"jetlink alert: {rel}:{n} names {RETIRED_ALERT}, which hardwared no longer raises (it holds the link)")
+    except OSError:
+      continue
   return errors
 
 
@@ -377,6 +420,7 @@ def run_checks(root: str, use_git: bool = True) -> dict[str, list[str]]:
     "silent-zero tests": check_silent_zero(root, files),
     "no pytest": check_no_pytest(root, files),
     "params_keys.h": check_params(root),
+    "jetlink alert": check_jetlink_alert(root, files),
     "MADS divergence": check_divergence(root),
     "text pins": check_text_pins(root),
   }

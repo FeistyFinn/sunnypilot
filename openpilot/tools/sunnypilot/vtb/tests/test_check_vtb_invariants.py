@@ -46,6 +46,7 @@ PARAMS = '''inline static std::unordered_map<std::string, ParamKeyAttributes> ke
 };
 '''
 GITMODULES = '[submodule "opendbc"]\n  path = opendbc_repo\n  url = https://example.com/opendbc.git\n'
+EFFECTIVE = '    {"JetlinkLinkEffective", {CLEAR_ON_MANAGER_START, INT}},\n'
 JETLINK_MODULE = '[submodule "jetlink"]\n  path = jetlink_repo\n  url = https://example.com/jetlink.git\n'
 
 
@@ -207,14 +208,64 @@ class TestCheckVtbInvariants(unittest.TestCase):
   def test_jetlink_link_param(self):
     _write(self.root, ".gitmodules", GITMODULES + JETLINK_MODULE)
     self.assertOnly("params_keys.h", "JetlinkLink is not registered")
-    jetlink = '    // JetlinkLink is not BACKUP\n    {"JetlinkLink", {PERSISTENT, INT, "0"}},\n'
+    jetlink = '    // JetlinkLink is not BACKUP\n    {"JetlinkLink", {PERSISTENT, INT, "2"}},\n'
     _replace(self.root, inv.PARAMS_KEYS, '    {"AdbEnabled"', jetlink + '    {"AdbEnabled"')
+    self.assertOnly("params_keys.h", "JetlinkLinkEffective is not registered")
+    _replace(self.root, inv.PARAMS_KEYS, '    {"AdbEnabled"', EFFECTIVE + '    {"AdbEnabled"')
     self.assertEqual(self.failures(), {})                       # the comment mentioning it is not a second key
     _replace(self.root, inv.PARAMS_KEYS, '{"JetlinkLink", {PERSISTENT, INT', '{"JetlinkLink", {PERSISTENT | BACKUP, INT')
     self.assertOnly("params_keys.h", "JetlinkLink carries BACKUP")
-    _replace(self.root, inv.PARAMS_KEYS, "PERSISTENT | BACKUP, INT, \"0\"}},\n    {\"AdbEnabled\"", "PERSISTENT, INT, \"0\"}},\n    {\"AdbEnabled\"")
+    _replace(self.root, inv.PARAMS_KEYS, "PERSISTENT | BACKUP, INT, \"2\"}},\n    {\"JetlinkLinkEffective\"", "PERSISTENT, INT, \"2\"}},\n    {\"JetlinkLinkEffective\"")
     _write(self.root, ".gitmodules", JETLINK_MODULE + GITMODULES)
     self.assertOnly("params_keys.h", "not the last submodule")
+
+  def _with_jetlink(self):
+    _write(self.root, ".gitmodules", GITMODULES + JETLINK_MODULE)
+    _replace(self.root, inv.PARAMS_KEYS, '    {"AdbEnabled"', '    {"JetlinkLink", {PERSISTENT, INT, "2"}},\n' + EFFECTIVE + '    {"AdbEnabled"')
+    self.assertEqual(self.failures(), {})
+
+  def test_jetlink_link_default_is_ios(self):
+    self._with_jetlink()
+    for default in ('"0"', '"1"', '"3"'):
+      with self.subTest(default=default):
+        _replace(self.root, inv.PARAMS_KEYS, '{"JetlinkLink", {PERSISTENT, INT, "2"}}', '{"JetlinkLink", {PERSISTENT, INT, %s}}' % default)
+        self.assertOnly("params_keys.h", 'JetlinkLink default is not "2"')
+        _replace(self.root, inv.PARAMS_KEYS, '{"JetlinkLink", {PERSISTENT, INT, %s}}' % default, '{"JetlinkLink", {PERSISTENT, INT, "2"}}')
+    _replace(self.root, inv.PARAMS_KEYS, '{"JetlinkLink", {PERSISTENT, INT, "2"}}', '{"JetlinkLink", {PERSISTENT, INT}}')
+    self.assertOnly("params_keys.h", 'JetlinkLink default is not "2"')
+
+  def test_jetlink_effective_param(self):
+    self._with_jetlink()
+    good = '{"JetlinkLinkEffective", {CLEAR_ON_MANAGER_START, INT}}'
+    for bad, needle in (('{"JetlinkLinkEffective", {PERSISTENT, INT}}', "is not CLEAR_ON_MANAGER_START"),
+                        ('{"JetlinkLinkEffective", {CLEAR_ON_MANAGER_START | PERSISTENT, INT}}', "carries PERSISTENT or BACKUP"),
+                        ('{"JetlinkLinkEffective", {CLEAR_ON_MANAGER_START | BACKUP, INT}}', "carries PERSISTENT or BACKUP"),
+                        ('{"JetlinkLinkEffective", {BACKUP, INT}}', "is not CLEAR_ON_MANAGER_START")):
+      with self.subTest(bad=bad):
+        _replace(self.root, inv.PARAMS_KEYS, good, bad)
+        self.assertOnly("params_keys.h", needle)
+        _replace(self.root, inv.PARAMS_KEYS, bad, good)
+    _replace(self.root, inv.PARAMS_KEYS, '    {"AdbEnabled"', EFFECTIVE + '    {"AdbEnabled"')
+    self.assertOnly("params_keys.h", "JetlinkLinkEffective is registered 2 times")
+    _replace(self.root, inv.PARAMS_KEYS, EFFECTIVE + '    {"AdbEnabled"', '    {"AdbEnabled"')
+    _replace(self.root, inv.PARAMS_KEYS, good, '{"JetlinkLinkEffectiveX", {CLEAR_ON_MANAGER_START, INT}}')
+    self.assertOnly("params_keys.h", "JetlinkLinkEffective is not registered")
+
+  def test_retired_alert_in_production_code(self):
+    alert = 'Offroad_JetlinkIosReverted'
+    # allowed: tests asserting its absence, the old EVENT's name, anything outside openpilot/ (notes, docs)
+    _write(self.root, "openpilot/sunnypilot/foo/tests/test_gone.py", f'assert "{alert}" not in keys\n')
+    _write(self.root, "openpilot/sunnypilot/foo/test_other.py", f'assert "{alert}" not in keys\n')
+    _write(self.root, "openpilot/tools/foo/jetlink_events.py", 'STRUCTURED = {"jetlink_ios_reverted": "ios_reverted"}\n')
+    _write(self.root, "notes/runbook.md", f"{alert} was retired\n")
+    self.assertEqual(self.failures(), {})
+    for rel in ("openpilot/sunnypilot/system/hardware/jetlink_hw.py", "openpilot/common/other_keys.h",
+                "openpilot/sunnypilot/sunnylink/settings_ui.json", "openpilot/sunnypilot/sunnylink/rules.yaml"):
+      with self.subTest(rel=rel):
+        _write(self.root, rel, f'x = "{alert}"\n')
+        self.assertOnly("jetlink alert", f"{rel}:1 names {alert}")
+        os.remove(os.path.join(self.root, rel))
+        _commit(self.root)
 
   def test_the_adapter_alone_means_the_tree_carries_jetlink(self):
     # a resolution that takes upstream's .gitmodules and drops the JetlinkLink line must not read as a pre-jetlink tree
@@ -223,7 +274,7 @@ class TestCheckVtbInvariants(unittest.TestCase):
     self.assertEqual(list(fails), ["params_keys.h"], fails)
     self.assertTrue(any("does not declare jetlink_repo" in e for e in fails["params_keys.h"]), fails)
     self.assertTrue(any("JetlinkLink is not registered" in e for e in fails["params_keys.h"]), fails)
-    _replace(self.root, inv.PARAMS_KEYS, '    {"AdbEnabled"', '    {"JetlinkLink", {PERSISTENT, INT, "0"}},\n    {"AdbEnabled"')
+    _replace(self.root, inv.PARAMS_KEYS, '    {"AdbEnabled"', '    {"JetlinkLink", {PERSISTENT, INT, "2"}},\n' + EFFECTIVE + '    {"AdbEnabled"')
     self.assertOnly("params_keys.h", "does not declare jetlink_repo")
     _write(self.root, ".gitmodules", GITMODULES + JETLINK_MODULE)
     self.assertEqual(self.failures(), {})
