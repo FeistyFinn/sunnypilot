@@ -71,9 +71,8 @@ _Keys = namedtuple('_Keys', 'link effective offroad progress spec fetch')
 KEYS = _Keys(link='JetlinkLink', effective='JetlinkLinkEffective', offroad='IsOffroad', progress='JetlinkProgress',
              spec='JetlinkSpec', fetch='JetlinkFetch')
 
-# jetlink's offroad alerts (alerts_offroad.json). hardwared raises the first;
-# the second (the old revert's) is no longer raised, only still declared
-OFFROAD_ALERTS = ('Offroad_JetlinkUnavailable', 'Offroad_JetlinkIosReverted')
+# jetlink's offroad alerts (alerts_offroad.json), which hardwared raises
+OFFROAD_ALERTS = ('Offroad_JetlinkUnavailable',)
 
 # what sunnylink must never write: both settings are read live (a write
 # mid-drive would hand the big model back, or bring the iOS link's network up

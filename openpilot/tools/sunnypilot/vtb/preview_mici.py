@@ -336,15 +336,17 @@ class FixedJetlinkCache:
     return self.snapshot
 
 
-def jetlink_snapshot(params: Params, link: int, status=None, reason: str | None = None, reverted: bool = False):
-  """jetlink_ui.read_snapshot, the real read, over a given jetlink Status and reason (the adapter's two calls)."""
+def jetlink_snapshot(params: Params, link: int, status=None, reason: str | None = None, effective: int | None = None):
+  """jetlink_ui.read_snapshot, the real read, over a given jetlink Status and reason (the adapter's two calls). The
+  effective link (hardwared's key) mirrors the choice unless `effective` says otherwise (0 held, None undecided)."""
   from openpilot.selfdrive.ui.sunnypilot import jetlink_ui
   from openpilot.sunnypilot import jetlink_adapter
   params.put("JetlinkLink", link, block=True)
-  if reverted:
-    params.put(jetlink_ui.REVERTED_ALERT, {"text": "", "severity": 0}, block=True)
+  effective = link if effective == -1 else effective
+  if effective is None:
+    params.remove("JetlinkLinkEffective")
   else:
-    params.remove(jetlink_ui.REVERTED_ALERT)
+    params.put("JetlinkLinkEffective", effective, block=True)
   saved = {"status": jetlink_adapter.status, "reason": jetlink_adapter.reason}
   vars(jetlink_adapter).update(status=lambda: status, reason=lambda: reason)
   try:
@@ -377,7 +379,6 @@ def jetlink_frame_state(snapshot, started: bool, big: bool, started_time: float)
 
 
 def preview_jetlink(params: Params) -> None:
-  from openpilot.selfdrive.ui.mici.widgets.dialog import BigDialog
   from openpilot.selfdrive.ui.sunnypilot import jetlink_ui
   from openpilot.selfdrive.ui.sunnypilot.jetlink_ui import IOS, OFF, USB, WIFI
   from openpilot.selfdrive.ui.sunnypilot.mici.layouts import jetlink
@@ -389,28 +390,35 @@ def preview_jetlink(params: Params) -> None:
   try:
     # the panel on another device: no picker
     jetlink_adapter._device_model = ""
-    panel = jetlink.JetlinkLayoutMici(params, clash=lambda: False)
+    panel = jetlink.JetlinkLayoutMici(params)
     show_nav(panel)
     draw_frames(lambda: panel.render(rect))
     save("jetlink_panel_other_device")
 
     jetlink_adapter._device_model = jetlink_adapter.SUPPORTED_MODEL
+    # name -> (link, Status, reason, effective: -1 the choice, 0 held by hardwared, None undecided, seconds past the host
+    # configured with no peer dialed)
     panel_scenarios = {
-      "off": (OFF, None, None, False),
-      "wifi_stored": (WIFI, None, None, False),
-      "not_installed": (USB, None, None, False),
-      "usb_preparing": (USB, jetlink_status(ready=False, progress={"stage": "build", "frac": 0.4}), None, False),
-      "usb_ready": (USB, jetlink_status(), None, False),
-      "ios_waiting": (IOS, jetlink_status(mode="ios", transport="iOS over USB", running="ready"), None, False),
-      "ios_driving": (IOS, jetlink_status(mode="ios", transport="iOS over USB", running="running", active=True), None, False),
-      "custom_model": (USB, jetlink_status(), jetlink_adapter.CUSTOM_MODEL, False),
-      "reverted": (USB, jetlink_status(), None, True),
+      "off": (OFF, None, None, -1, 0),
+      "wifi_stored": (WIFI, None, None, -1, 0),
+      "not_installed": (USB, None, None, -1, 0),
+      "usb_preparing": (USB, jetlink_status(ready=False, progress={"stage": "build", "frac": 0.4}), None, -1, 0),
+      "usb_ready": (USB, jetlink_status(), None, -1, 0),
+      "ios_waiting": (IOS, jetlink_status(mode="ios", transport="iOS over USB (peer)", running="ready"), None, -1, 0),
+      "ios_driving": (IOS, jetlink_status(mode="ios", transport="iOS over USB (peer)", running="running", active=True), None, -1, 0),
+      "custom_model": (USB, jetlink_status(), jetlink_adapter.CUSTOM_MODEL, -1, 0),
+      "ios_held": (IOS, None, None, 0, 0),
+      "ios_checking": (IOS, None, None, None, 0),
+      "ios_no_answer": (IOS, jetlink_status(mode="ios", transport="iOS over USB", running="none"), None, -1, 13),
     }
-    for name, (link, status, reason, reverted) in panel_scenarios.items():
-      jetlink_ui.set_cache(FixedJetlinkCache(jetlink_snapshot(params, link, status, reason, reverted)))  # ty: ignore[invalid-argument-type]
-      panel = jetlink.JetlinkLayoutMici(params, clash=lambda: False)
+    for name, (link, status, reason, effective, unanswered_s) in panel_scenarios.items():
+      jetlink_ui.set_cache(FixedJetlinkCache(jetlink_snapshot(params, link, status, reason, effective)))  # ty: ignore[invalid-argument-type]
+      clock = [100.0]
+      panel = jetlink.JetlinkLayoutMici(params, clock=lambda clock=clock: clock[0])
       show_nav(panel)
       draw_frames(lambda panel=panel: panel.render(rect), 2)  # the cards follow the snapshot on the first frames
+      clock[0] += unanswered_s  # hint 2: the host has been there this long, unanswered
+      draw_frames(lambda panel=panel: panel.render(rect), 2)
       tags = {id(panel._status_card): "card", id(panel._link_btn): "link", id(panel._note_card): "note", id(panel._model_card): "model"}
       for item in [item for item in panel._scroller.items if item.is_visible]:
         scroll_to_item(panel, item)
@@ -422,9 +430,9 @@ def preview_jetlink(params: Params) -> None:
     ui_state.started = False
 
     params.put("JetlinkLink", USB, block=True)
-    picker = jetlink.JetlinkLinkPickerMici(params, clash=lambda: False)
+    picker = jetlink.JetlinkLinkPickerMici(params)
     show_nav(picker)
-    for item, tag in zip(picker._scroller.items, ("header", "off", "usb", "ios"), strict=True):
+    for item, tag in zip(picker._scroller.items, ("header", "ios", "usb", "off"), strict=True):
       scroll_to_item(picker, item)
       save(f"jetlink_picker_{tag}")
 
@@ -433,11 +441,6 @@ def preview_jetlink(params: Params) -> None:
     for i, item in enumerate(page._scroller.items, start=1):
       scroll_to_item(page, item)
       save(f"jetlink_ios_confirm_{i}")
-
-    dlg = BigDialog(jetlink.tr(jetlink.CLASH_TITLE), jetlink.tr(jetlink.CLASH_TEXT))  # what a clashing Wi-Fi pushes
-    show_nav(dlg)
-    draw_frames(lambda: dlg.render(rect))
-    save("jetlink_clash")
 
     preview_jetlink_icons(params)
   finally:

@@ -11,8 +11,9 @@ every request, which replaces the row's static description with what the link is
 
   phase · transport · model · last drive: hand-backs (drops, lags) · reason
 
-taken from jetlink's status snapshot (files and params only, no link IO) and its modeld record. A link left off gets
-a fixed line and never imports jetlink. No address is ever shown: the iOS device link names its peer by IP, and this
+taken from jetlink's status snapshot (files and params only, no link IO) and its modeld record. A link left off, or on a device
+that is not a comma 4 with the iOS device link set (the default, which is no one's choice there), gets a fixed line and never imports
+jetlink. While hardwared holds the iOS device link off the comma's Wi-Fi, the line says held. No address is ever shown: the iOS device link names its peer by IP, and this
 text goes to sunnylink's servers. A fault leaves the row's static description in place; it never reaches the page.
 """
 from __future__ import annotations
@@ -29,6 +30,10 @@ MAX_LEN = 300
 LABELS = {'off': 'Off', 'usb': 'USB', 'ios': 'iOS device', 'wifi': 'Wi-Fi'}
 
 OFF_LINE = "Off. Turn it on in the comma 4's jetlink settings, while parked."
+# the default choice (the iOS device link) is no one's on any other device: it reads as off there, not as a link that fails
+OTHER_DEVICE_LINE = "Off. comma 4 only."
+HELD_LINE = "iOS device: held: the comma's Wi-Fi uses the link's network; it resumes by itself off it"
+CHECKING_LINE = "iOS device: starting: checking the comma's Wi-Fi"
 
 # a drive's hand-backs to the small model, by jetlink's modeld record names: each one counts in exactly one of these, a
 # lost link or a hand-back for lag (joining.py _demote). The record's `handovers` is not one: it also moves on every
@@ -72,6 +77,11 @@ def card_text(params: Params | None = None) -> str:
   on = jetlink_adapter.link_on()
   if not on and not mode:
     return OFF_LINE
+  if not on and not jetlink_adapter.supported_device() and mode == jetlink_adapter.MODES.index('ios'):
+    return OTHER_DEVICE_LINE
+  held = jetlink_adapter.held()
+  if held is not None:
+    return HELD_LINE if held == 'held' else CHECKING_LINE
   if not on:
     # set, but this build will not run it (the Wi-Fi link, another device): jetlink is never asked
     return jetlink_adapter.no_address(SEP.join(filter(None, (f"{_label(mode)}: not running", jetlink_adapter.reason()))))[:MAX_LEN]

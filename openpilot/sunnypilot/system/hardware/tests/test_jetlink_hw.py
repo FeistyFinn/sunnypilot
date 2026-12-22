@@ -27,7 +27,7 @@ from openpilot.common.params import Params, ParamKeyType
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.sunnypilot import jetlink_adapter
 from openpilot.sunnypilot.system.hardware import jetlink_hw
-from openpilot.sunnypilot.system.hardware.jetlink_hw import IOS, OFF, REVERTED_ALERT, UNAVAILABLE_ALERT, USB, JetlinkHardware
+from openpilot.sunnypilot.system.hardware.jetlink_hw import IOS, OFF, UNAVAILABLE_ALERT, USB, JetlinkHardware
 
 MICI = jetlink_adapter.SUPPORTED_MODEL
 OTHER_DEVICE = 'comma tici'
@@ -135,8 +135,7 @@ class JetlinkHwTestCase(OpenpilotTestCase):
   def assert_choice_never_written(self) -> None:
     self.assertNotIn(KEYS.link, self.hw_params.written, "hardwared wrote the owner's choice")
     self.assertEqual(set(self.hw_params.written) - {KEYS.effective, 'AdbEnabled'}, set())
-    self.assertEqual(self.direct.calls, [], "the old revert's alert, or another, went through the direct setter")
-    self.assertIsNone(self.params.get(REVERTED_ALERT))
+    self.assertEqual(self.direct.calls, [], "an alert went through the direct setter")
 
   def set_link(self, mode: int) -> None:
     self.params.put(KEYS.link, mode, block=True)
@@ -237,14 +236,12 @@ class TestTheAlert(JetlinkHwTestCase):
     self.assertEqual(self.alerts.calls, [(UNAVAILABLE_ALERT, True, "no host on the link"), (UNAVAILABLE_ALERT, False, None)])
     self.assertEqual(self.hooks.calls, 2)
 
-  def test_both_alerts_are_declared(self):
-    # the old revert's alert is still declared, never raised (every test's cleanup checks that)
+  def test_the_alert_is_declared(self):
     alerts = json.loads(ALERTS_JSON.read_text())
-    for alert in (UNAVAILABLE_ALERT, REVERTED_ALERT):
-      with self.subTest(alert=alert):
-        self.assertTrue(alert in jetlink_adapter.OFFROAD_ALERTS)
-        self.assertTrue(alert in alerts)
-        self.assertEqual(self.params.get_type(alert), ParamKeyType.JSON)
+    self.assertEqual(jetlink_adapter.OFFROAD_ALERTS, (UNAVAILABLE_ALERT,))
+    self.assertTrue(UNAVAILABLE_ALERT in alerts)
+    self.assertEqual(self.params.get_type(UNAVAILABLE_ALERT), ParamKeyType.JSON)
+    self.assertFalse('Offroad_JetlinkIosReverted' in alerts)
     self.assertTrue('%1' in alerts[UNAVAILABLE_ALERT]['text'], "the reason has nowhere to go")
 
 

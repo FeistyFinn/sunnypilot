@@ -29,7 +29,7 @@ from openpilot.common.test import OpenpilotTestCase
 from openpilot.sunnypilot import jetlink_adapter
 from openpilot.sunnypilot.sunnylink import jetlink_card
 from openpilot.sunnypilot.sunnylink.athena import sunnylinkd
-from openpilot.sunnypilot.sunnylink.jetlink_card import OFF_LINE, SEP, card_text, inject_jetlink_card
+from openpilot.sunnypilot.sunnylink.jetlink_card import CHECKING_LINE, HELD_LINE, OFF_LINE, OTHER_DEVICE_LINE, SEP, card_text, inject_jetlink_card
 from openpilot.sunnypilot.sunnylink.tools.generate_settings_schema import _walk_all_items, generate_schema
 
 MICI = jetlink_adapter.SUPPORTED_MODEL
@@ -73,6 +73,11 @@ class CardTestCase(OpenpilotTestCase):
     for patch in (mock.patch.object(jetlink_adapter, '_hooks', None), mock.patch.object(jetlink_adapter, '_device_model', MICI)):
       patch.start()
       self.addCleanup(patch.stop)
+    # hardwared has decided the link runs, unless a test says otherwise
+    self.real_held = jetlink_adapter.held
+    patch = mock.patch.object(jetlink_adapter, 'held', return_value=None)
+    patch.start()
+    self.addCleanup(patch.stop)
     self.params = Params()
 
   def set_link(self, mode: int) -> None:
@@ -135,8 +140,7 @@ class TestTheLine(CardTestCase):
   def test_a_link_this_build_refuses_says_why_and_never_asks_jetlink(self):
     # off a comma 4 reason() says nothing: the iOS device link is the default there too, which no other device runs
     cases = [(WIFI, MICI, f"Wi-Fi: not running{SEP}{jetlink_adapter.WIFI_REFUSED}"),
-             (USB, 'comma tici', "USB: not running"),
-             (IOS, 'comma tici', "iOS device: not running")]
+             (USB, 'comma tici', "USB: not running")]
     for mode, device, expected in cases:
       with self.subTest(mode=mode, device=device):
         self.set_link(mode)
@@ -145,6 +149,35 @@ class TestTheLine(CardTestCase):
         st.assert_not_called()
         self.assertEqual(text, expected)
         self.assert_shareable(text)
+
+  def test_the_default_on_another_device_reads_as_off_not_as_a_failing_link(self):
+    for device in ('comma tici', ''):
+      with self.subTest(device=device):
+        self.set_link(IOS)
+        with mock.patch.object(jetlink_adapter, '_device_model', device), mock.patch.object(jetlink_adapter, 'status') as st:
+          text = card_text(self.params)
+        st.assert_not_called()
+        self.assertEqual(text, OTHER_DEVICE_LINE)
+        self.assertTrue('comma 4 only' in text)
+        self.assert_shareable(text)
+
+  def test_held_and_checking_lines_never_ask_jetlink(self):
+    for held, expected in (('held', HELD_LINE), ('checking', CHECKING_LINE)):
+      with self.subTest(held=held), mock.patch.object(jetlink_adapter, 'held', return_value=held), \
+           mock.patch.object(jetlink_adapter, 'status') as st:
+        self.set_link(IOS)
+        text = card_text(self.params)
+      st.assert_not_called()
+      self.assertEqual(text, expected)
+      self.assert_shareable(text)
+    self.assertEqual(HELD_LINE, "iOS device: held: the comma's Wi-Fi uses the link's network; it resumes by itself off it")
+
+  def test_held_through_the_real_adapter_keys(self):
+    # no mock of held(): the choice is iOS (unset), hardwared has not decided, then holds the link off, then lets it run
+    with mock.patch.object(jetlink_adapter, 'held', self.real_held):
+      self.assertEqual(card_text(self.params), CHECKING_LINE)
+      self.params.put(jetlink_adapter.KEYS.effective, OFF, block=True)
+      self.assertEqual(card_text(self.params), HELD_LINE)
 
   def test_a_broken_record_drops_the_counters_only(self):
     with mock.patch.object(jetlink_adapter, 'link_on', return_value=True), \
@@ -251,7 +284,7 @@ class TestTheRow(CardTestCase):
     row = self.row()
     self.assertEqual(row['title'], "Jetlink (big model on a USB host)")
     details = row['details']
-    for needle in ("USB", "iOS device", "on screen", "TestFlight", "Wi-Fi is not on the iOS link's network", "while parked",
+    for needle in ("USB", "iOS device", "on screen", "TestFlight", "default", "resumes by itself", "while parked",
                    "run wide", "take over at the alert"):
       with self.subTest(needle=needle):
         self.assertTrue(needle in details, needle)

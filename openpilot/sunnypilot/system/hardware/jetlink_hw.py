@@ -37,8 +37,6 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot import jetlink_adapter
 
 UNAVAILABLE_ALERT = 'Offroad_JetlinkUnavailable'
-# the old revert's alert, never raised any more: still declared, and read by the comma 4's jetlink panel
-REVERTED_ALERT = 'Offroad_JetlinkIosReverted'
 
 # JetlinkLink and JetlinkLinkEffective values (jetlink_adapter.MODES indices)
 OFF = jetlink_adapter.MODES.index('off')

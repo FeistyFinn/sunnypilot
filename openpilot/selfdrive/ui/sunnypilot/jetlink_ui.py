@@ -8,10 +8,12 @@ What the UI shows of jetlink, read off the UI thread. A daemon thread (JetlinkUi
 and publishes an immutable Snapshot; widgets and UIStateSP only ever read that from memory. No SubMaster: what the
 link's icon needs of the drive (modelV2) comes from ui_state's own.
 
-The thread asks jetlink only while this fork runs the link: JetlinkLink is 1 (USB) or 2 (iOS device) as stored, and
-jetlink_adapter.link_on() agrees (a comma 4). Otherwise it publishes the link-off snapshot, and the UI never imports
-jetlink: with the link off, the default, it reads one param and nothing else. The raw setting is what counts, not
-jetlink's own Status: that reports a stored 3 (the Wi-Fi link, which this fork refuses) as enabled.
+The thread asks jetlink only while the owner's choice runs a link: JetlinkLink is 1 (USB) or 2 (iOS device, which an
+unset choice is) as stored, and jetlink_adapter.link_on() agrees (a comma 4). Otherwise it publishes the link-off
+snapshot, and the UI never imports jetlink: with the link off (or on any device but a comma 4) it reads one param and
+nothing else. The raw setting is what counts, not jetlink's own Status: that reports a stored 3 (the Wi-Fi link, which
+this fork refuses) as enabled. While hardwared holds the iOS device link off the comma's Wi-Fi, or has not yet decided
+(jetlink_adapter.held()), jetlink runs nothing: the snapshot says held, holds the port, and has no Status, so no icon.
 
 chestnut_value() maps the snapshot onto upstream's chestnut icon (ChestnutState), so the comma 4's home footer and the
 onroad model-source slot show the link with the icons they already have: pulsing while it prepares or joins, green
@@ -27,7 +29,6 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot import jetlink_adapter
 
 LINK_PARAM = jetlink_adapter.KEYS.link
-REVERTED_ALERT = 'Offroad_JetlinkIosReverted'
 # how often the thread reads the link (s): at most 2 Hz
 REFRESH_S = 0.5
 
@@ -57,12 +58,18 @@ class Snapshot(NamedTuple):
   running: str | None = None         # the joining model's state in a live modeld (jetlink's STATES)
   active: bool = False               # the big model drives modeld's frames now
   holds_port: bool = False           # the link holds the comma's USB port (its host enumerates nothing)
-  reverted: bool = False             # hardwared switched the iOS device link back to USB (REVERTED_ALERT is up)
+  held: str | None = None            # jetlink_adapter.held(): 'checking' or 'held' while hardwared keeps the iOS device link off
+  dialed: bool = False               # a peer has dialed in (an iOS device on the cable): jetlink's transport names it
 
   @property
   def drives_icon(self) -> bool:
     """Is the chestnut icon the link's: it runs, and has something to show or a reason it cannot run?"""
     return self.status is not None and (bool(self.status.shown) or self.reason is not None)
+
+  @property
+  def unanswered(self) -> bool:
+    """A host is on the iOS device link's port and no peer has dialed (AnswerTimer says for how long)."""
+    return self.link == IOS and self.held is None and self.status is not None and self.present and not self.dialed
 
 
 LINK_OFF = Snapshot()
@@ -70,12 +77,21 @@ TRANSPORTS = {USB: 'USB', IOS: 'iOS device'}
 
 
 def read_link(params) -> int:
-  """JetlinkLink as stored: 0-3, anything else (unset, junk) OFF."""
+  """JetlinkLink as stored: 0-3; unset is the default, the iOS device link (as jetlink_adapter's _link_mode reads it);
+  anything else (junk) OFF."""
   try:
     value = params.get(LINK_PARAM, return_default=True)
   except Exception:
     return OFF
+  if value is None:
+    return IOS
   return value if isinstance(value, int) and not isinstance(value, bool) and OFF <= value <= WIFI else OFF
+
+
+def peer_dialed(status) -> bool:
+  """Has a peer dialed in over the cable? jetlink's transport names it ('iOS over USB (<peer>)') only then; without
+  one it is 'iOS over USB' or 'USB'. Read for its shape only: the address is never kept."""
+  return '(' in str(getattr(status, 'transport', ''))
 
 
 def model_text(status) -> str | None:
@@ -88,6 +104,10 @@ def read_snapshot(params) -> Snapshot:
   link = read_link(params)
   if link not in RUN_MODES or not jetlink_adapter.link_on():
     return LINK_OFF if link == OFF else Snapshot(link=link)
+  held = jetlink_adapter.held()
+  if held is not None:
+    # hardwared keeps jetlink off: nothing to ask it, nothing to draw, and the port is the link's all the same
+    return Snapshot(link=link, transport=TRANSPORTS[link], holds_port=True, held=held)
   try:
     status = jetlink_adapter.status()
   except Exception:
@@ -98,13 +118,12 @@ def read_snapshot(params) -> Snapshot:
   except Exception:
     cloudlog.exception("jetlink_ui: reason failed")
     reason = None
-  reverted = params.get(REVERTED_ALERT) is not None
   if status is None:
-    return Snapshot(link=link, transport=TRANSPORTS[link], reason=jetlink_adapter.no_address(reason) if reason else None, reverted=reverted)
+    return Snapshot(link=link, transport=TRANSPORTS[link], reason=jetlink_adapter.no_address(reason) if reason else None)
   holds_port = status.mode in jetlink_adapter.PORT_MODES and (bool(status.enabled) or status.reason is not None)
   return Snapshot(link=link, status=status, phase=str(status.phase), transport=TRANSPORTS[link], present=bool(status.present),
                   model=model_text(status), reason=jetlink_adapter.no_address(reason) if reason else None, running=status.running,
-                  active=bool(status.active), holds_port=holds_port, reverted=reverted)
+                  active=bool(status.active), holds_port=holds_port, dialed=peer_dialed(status))
 
 
 def chestnut_value(snap: Snapshot, started: bool, model_seen: bool, running_big: bool, big_seen: bool = False) -> tuple[str, bool]:
@@ -123,6 +142,27 @@ def chestnut_value(snap: Snapshot, started: bool, model_seen: bool, running_big:
   if started and big_seen and name == DISCONNECTED:
     return FAILED, False
   return (name if name in CHESTNUT_VALUES else DISCONNECTED), False
+
+
+# a host configured on the port, and no peer has dialed for this long (s): the jetlink app is not open on it
+NO_ANSWER_S = 12.0
+
+
+class AnswerTimer:
+  """How long a host has been on the port with no peer dialed in, on the caller's monotonic clock (the UI's frame
+  time). Starts when the snapshot says unanswered, resets when the host goes or a peer dials."""
+
+  def __init__(self):
+    self._since: float | None = None
+
+  def update(self, snap: Snapshot, now: float) -> bool:
+    """True once the snapshot has been unanswered for more than NO_ANSWER_S."""
+    if not snap.unanswered:
+      self._since = None
+      return False
+    if self._since is None:
+      self._since = now
+    return now - self._since > NO_ANSWER_S
 
 
 class JetlinkUiCache:

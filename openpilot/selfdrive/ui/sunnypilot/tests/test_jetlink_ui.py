@@ -123,7 +123,9 @@ class TestReadSnapshot(_Restore):
     self.reason = self.patch(jetlink_adapter, 'reason', mock.MagicMock(return_value=None))
 
   def set_link(self, value):
+    """The choice, with hardwared's effective link mirroring it (the iOS device link waits on that key)."""
     self.params.put(jetlink_ui.LINK_PARAM, value, block=True)
+    self.params.put(jetlink_adapter.KEYS.effective, value, block=True)
 
   def test_the_link_off_is_the_constant_off_snapshot_and_asks_jetlink_nothing(self):
     self.set_link(OFF)  # stored: unset is the iOS device link, the default
@@ -145,8 +147,8 @@ class TestReadSnapshot(_Restore):
     self.status.return_value = status(running='joining')
     s = jetlink_ui.read_snapshot(self.params)
     self.assertIs(s.status, self.status.return_value)
-    self.assertEqual((s.link, s.phase, s.transport, s.present, s.model, s.running, s.active, s.holds_port, s.reverted),
-                     (USB, 'connecting', 'USB', True, 'big model a', 'joining', False, True, False))
+    self.assertEqual((s.link, s.phase, s.transport, s.present, s.model, s.running, s.active, s.holds_port, s.held),
+                     (USB, 'connecting', 'USB', True, 'big model a', 'joining', False, True, None))
 
   def test_never_an_address(self):
     # the iOS device link names its peer in Status.transport, and a reason may carry one too
@@ -159,11 +161,42 @@ class TestReadSnapshot(_Restore):
     self.assertNotIn(PEER, repr(shown))
     self.assertTrue('no reply from' in (s.reason or ''), s.reason)
 
-  def test_the_revert_note(self):
-    self.set_link(USB)
-    self.assertFalse(jetlink_ui.read_snapshot(self.params).reverted)
-    self.params.put(jetlink_ui.REVERTED_ALERT, {'text': 'x', 'severity': 0}, block=True)
-    self.assertTrue(jetlink_ui.read_snapshot(self.params).reverted)
+  @parameterized.expand([('held', 0), ('checking', None)], names=['held', 'effective'], ids=lambda held, effective: held)
+  def test_a_held_link_asks_jetlink_nothing_draws_no_icon_and_holds_the_port(self, held, effective):
+    self.set_link(IOS)
+    if effective is None:
+      self.params.remove(jetlink_adapter.KEYS.effective)
+    else:
+      self.params.put(jetlink_adapter.KEYS.effective, effective, block=True)
+    s = jetlink_ui.read_snapshot(self.params)
+    self.assertEqual((s.link, s.held, s.status, s.holds_port, s.drives_icon, s.transport, s.reason),
+                     (IOS, held, None, True, False, 'iOS device', None))
+    self.status.assert_not_called()
+    self.reason.assert_not_called()
+
+  def test_the_effective_ios_link_is_not_held(self):
+    self.set_link(IOS)
+    s = jetlink_ui.read_snapshot(self.params)
+    self.assertIsNone(s.held)
+    self.assertIs(s.status, self.status.return_value)
+
+  def test_an_unset_choice_is_the_ios_link(self):
+    self.params.remove(jetlink_ui.LINK_PARAM)
+    self.assertEqual(jetlink_ui.read_snapshot(self.params).link, IOS)
+
+  def test_held_only_means_the_ios_link(self):
+    self.set_link(USB)  # the effective key is unset, which only the iOS device link waits on
+    self.assertIsNone(jetlink_ui.read_snapshot(self.params).held)
+
+  def test_a_peer_dialed_is_read_from_jetlinks_transport(self):
+    self.set_link(IOS)
+    for transport, expected in (('USB', False), ('iOS over USB', False), (f'iOS over USB ({PEER})', True)):
+      with self.subTest(transport=transport):
+        self.status.return_value = status(mode='ios', transport=transport)
+        s = jetlink_ui.read_snapshot(self.params)
+        self.assertIs(s.dialed, expected)
+        self.assertNotIn(PEER, repr({k: v for k, v in s._asdict().items() if k != 'status'}))
+
 
   def test_no_jetlink_carries_the_reason_and_drives_no_icon(self):
     self.set_link(USB)
@@ -188,12 +221,46 @@ class TestReadSnapshot(_Restore):
         self.assertIs(jetlink_ui.read_snapshot(self.params).holds_port, expected)
 
   def test_read_link_takes_only_a_stored_mode(self):
-    for value, expected in ((None, OFF), ('x', OFF), (True, OFF), (7, OFF), (-1, OFF), (0, OFF), (1, USB), (2, IOS), (3, WIFI)):
+    for value, expected in ((None, IOS), ('x', OFF), (True, OFF), (7, OFF), (-1, OFF), (0, OFF), (1, USB), (2, IOS), (3, WIFI)):
       with self.subTest(value=value):
         params = SimpleNamespace(get=lambda key, return_default=False, v=value: {jetlink_ui.LINK_PARAM: v}[key])  # per key
         self.assertEqual(jetlink_ui.read_link(params), expected)
     broken = SimpleNamespace(get=mock.MagicMock(side_effect=OSError))
     self.assertEqual(jetlink_ui.read_link(broken), OFF)
+
+
+class TestAnswerTimer(OpenpilotTestCase):
+  """Hint 2: a host on the iOS device link's port, no peer dialed, for more than NO_ANSWER_S on the caller's clock."""
+
+  def waiting(self, **kw):
+    return snap(status(mode='ios', transport='iOS over USB', **kw), link=IOS, dialed=False)
+
+  def test_the_hint_comes_after_twelve_seconds_not_before(self):
+    timer = jetlink_ui.AnswerTimer()
+    s = self.waiting()
+    self.assertTrue(s.unanswered)
+    self.assertEqual(jetlink_ui.NO_ANSWER_S, 12.0)
+    self.assertFalse(timer.update(s, 100.0))
+    self.assertFalse(timer.update(s, 112.0))   # exactly 12 s: "more than"
+    self.assertTrue(timer.update(s, 112.1))
+    self.assertTrue(timer.update(s, 500.0))
+
+  def test_it_resets_when_the_host_goes_or_a_peer_dials(self):
+    for gone in (self.waiting(present=False), snap(status(mode='ios', transport=f'iOS over USB ({PEER})'), link=IOS, dialed=True)):
+      with self.subTest(gone=gone.present, dialed=gone.dialed):
+        timer = jetlink_ui.AnswerTimer()
+        self.assertFalse(timer.update(self.waiting(), 0.0))
+        self.assertTrue(timer.update(self.waiting(), 13.0))
+        self.assertFalse(timer.update(gone, 14.0))
+        self.assertFalse(timer.update(self.waiting(), 15.0))   # counts from the new host, not from the old one
+        self.assertFalse(timer.update(self.waiting(), 26.9))
+        self.assertTrue(timer.update(self.waiting(), 27.1))
+
+  def test_only_a_running_ios_link_with_a_host_can_be_unanswered(self):
+    held = Snapshot(link=IOS, holds_port=True, held='held')
+    for s in (LINK_OFF, held, Snapshot(link=IOS), snap(link=USB, st=status(transport='USB')), self.waiting(present=False)):
+      with self.subTest(s=s.link, held=s.held, present=s.present):
+        self.assertFalse(s.unanswered)
 
 
 class TestCache(_Restore):
@@ -279,6 +346,8 @@ with OpenpilotPrefix():
   params = Params()
   if sys.argv[1] != 'unset':
     params.put('JetlinkLink', int(sys.argv[1]), block=True)
+  if len(sys.argv) > 3:
+    params.put('JetlinkLinkEffective', int(sys.argv[3]), block=True)
   reads = []
   cache = jetlink_ui.JetlinkUiCache(params, read=lambda p: reads.append(1) or jetlink_ui.read_snapshot(p))
   jetlink_ui.REFRESH_S = 0.05
@@ -287,7 +356,7 @@ with OpenpilotPrefix():
   while len(reads) < 3 and time.monotonic() < deadline:
     time.sleep(0.02)
   cache.stop()
-  print(json.dumps({'reads': len(reads), 'link': cache.get().link, 'status': cache.get().status is not None,
+  print(json.dumps({'reads': len(reads), 'link': cache.get().link, 'status': cache.get().status is not None, 'held': cache.get().held,
                     'jetlink': sorted(m for m in sys.modules if m == 'jetlink' or m.startswith('jetlink.'))}))
 '''
 
@@ -304,6 +373,24 @@ with OpenpilotPrefix():
     self.assertEqual(result['link'], int(link))
     self.assertFalse(result['status'])
     self.assertEqual(result['jetlink'], [])
+
+  def run_script(self, *args):
+    env = {**os.environ, 'PYTHONPATH': os.pathsep.join([str(ROOT), *sys.path])}
+    env.pop('OPENPILOT_PREFIX', None)
+    env['SCALE'] = '1'
+    out = subprocess.run([sys.executable, '-c', self.SCRIPT, *args], capture_output=True, text=True, env=env, cwd=str(ROOT), timeout=120)
+    self.assertEqual(out.returncode, 0, out.stderr)
+    return json.loads(out.stdout.strip().splitlines()[-1])
+
+  def test_an_unset_choice_on_a_comma_4_is_the_ios_link_so_the_ui_asks_jetlink(self):
+    # unset reads as the default, the iOS device link: until hardwared has decided what runs the snapshot is 'checking'
+    # and jetlink is still not imported; once it says iOS, the thread asks jetlink
+    undecided = self.run_script('unset', MICI)
+    self.assertEqual((undecided['link'], undecided['held'], undecided['status'], undecided['jetlink']), (IOS, 'checking', False, []))
+    running = self.run_script('unset', MICI, str(IOS))
+    self.assertGreaterEqual(running['reads'], 3)
+    self.assertEqual((running['link'], running['held']), (IOS, None))
+    self.assertTrue('jetlink' in running['jetlink'], running['jetlink'])
 
 
 class TestTheUiImportsNoSunnylink(unittest.TestCase):

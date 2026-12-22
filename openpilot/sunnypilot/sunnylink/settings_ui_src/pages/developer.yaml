@@ -35,10 +35,10 @@ sections:
       Jetlink runs openpilot's big driving model on a host plugged into the comma 4's USB-C port. The small model drives until the big one is ready, and again whenever the link is lost. If the link is lost while openpilot or MADS is steering, openpilot alerts and disengages. Until it has (3 s), the small model steers, restarted from an empty history, and on a curve it can run wide: take over at the alert.
 
       Before a drive:
-      - USB is for a Mac or another host jetlink supports. iOS device is for a supported iOS device.
+      - iOS device is the default, for a supported iOS device. USB is for a Mac or another host jetlink supports. Pick off to use ADB: the link holds the USB port.
       - Keep the jetlink app open and on screen on the host for the whole drive.
       - Turn off automatic updates for the jetlink app in TestFlight, so the app and the comma stay on matching versions.
-      - Choose iOS device only while the comma's Wi-Fi is not on the iOS link's network. If it is, the comma switches the link back to USB while parked and says so.
+      - The iOS link puts a small private network on the cable. While the comma's Wi-Fi uses that network the link is held off, and it resumes by itself once the comma is off that Wi-Fi. Your choice is not changed.
 
       Change the link on the comma 4 (settings, jetlink) while parked. This page shows it but cannot change it.
     options:

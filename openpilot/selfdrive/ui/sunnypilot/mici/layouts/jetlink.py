@@ -6,57 +6,54 @@ See the LICENSE.md file in the root directory for more details.
 
 The comma 4 (mici) jetlink panel: what the link is doing, and the one place on the device to turn it on or off. jetlink
 runs openpilot's big driving model on a USB-attached host: a Mac or other computer over USB (JetlinkLink 1), or a
-supported iOS device over its own link on the same cable (2). The Wi-Fi link (3) is refused by this fork, so it is
-never offered and a stored 3 reads as off.
+supported iOS device over its own link on the same cable (2, the default). The Wi-Fi link (3) is refused by this
+fork, so it is never offered and a stored 3 reads as off.
 
 The picker is a radio list, offroad-locked, as the Tesla finger-minimum picker (tesla.py): a tap-to-cycle toggle would
 pass through the iOS device link on the way from USB to off. The iOS device link sits behind a confirm page that says
-what it does to the network, and is refused outright while the comma's Wi-Fi is on that link's network: the same
-predicate hardwared's revert uses (jetlink_hw.ios_link_clashes), so the picker never writes what hardwared would undo.
-On any device but a comma 4 the panel says so and has no picker. The status shown is jetlink_ui's snapshot, read off
-the UI thread; nothing here reads params per frame. The picker and the link button re-read JetlinkLink when that
-snapshot shows it changed, so hardwared's revert to usb shows while the panel is open.
+what it does to the network, and is accepted on any Wi-Fi: the choice is the owner's, and while the comma's Wi-Fi uses
+that link's network hardwared holds the link off by itself (the status card says held) and releases it once off that
+Wi-Fi. On any device but a comma 4 the panel says so and has no picker. The status shown is jetlink_ui's snapshot, read
+off the UI thread; nothing here reads params per frame. The picker and the link button re-read JetlinkLink when that
+snapshot shows it changed (an ssh write).
 """
+import time
 from collections.abc import Callable
 
 from openpilot.common.params import Params
-from openpilot.selfdrive.selfdrived.alertmanager import set_offroad_alert
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigToggle, GreyBigButton
-from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationCircleButton, BigDialog
+from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationCircleButton
 from openpilot.selfdrive.ui.sunnypilot import jetlink_ui
 from openpilot.selfdrive.ui.sunnypilot.jetlink_ui import IOS, OFF, USB, WIFI, Snapshot
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot import jetlink_adapter
-from openpilot.sunnypilot.system.hardware import jetlink_hw
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.widgets.scroller import NavScroller
 
 LINK_PARAM = jetlink_adapter.KEYS.link
-REVERTED_ALERT = jetlink_hw.REVERTED_ALERT
 
 # JetlinkLink ordinal -> label: the picker writes these keys, never a list position. 3 (Wi-Fi) is never offered
 LINK_LABELS = {
-  OFF: "off",
-  USB: "usb",
   IOS: "iOS device",
+  USB: "usb",
+  OFF: "off",
 }
 
 OFFROAD_NOTE = "Park and turn the car off to change it."
 LINK_DESC = ("Runs openpilot's big driving model on a host plugged into this device's USB port: a Mac or other computer " +
-             "(USB), or a supported iOS device running the jetlink app (iOS device). The small model drives until the big " +
-             "one is ready. The link holds the USB port, so ADB is turned off. " + OFFROAD_NOTE)
+             "(USB), or a supported iOS device running the jetlink app (iOS device, the default). The small model drives until " +
+             "the big one is ready. The link holds the USB port, so ADB is turned off: pick off to use ADB. " + OFFROAD_NOTE)
 # A card (GreyBigButton) holds one line of title and two of text, or four lines of text alone, at about 23 characters
 # a line; longer text is cut off. The texts below are sized to that.
-CLASH_TITLE = "not on this Wi-Fi"
-CLASH_TEXT = "it uses the iOS device link's addresses"
 IOS_APP_TEXT = "Keep the jetlink app on screen and the iOS device unlocked while you drive."
 IOS_NETWORK_TEXT = "The iOS device link puts a small private network on the USB cable."
-IOS_REVERT_TEXT = "On a Wi-Fi using that network, the comma 4 switches back to USB while parked."
+IOS_WAIT_TEXT = "On a Wi-Fi using that network, the link waits while parked and resumes once off it."
 IOS_LOSS_TEXT = "If the link drops while engaged, sunnypilot alerts and disengages."
 DEVICE_ONLY_TEXT = "jetlink runs on the comma 4 only in this build"
-WAITING_TEXT = "disengage fully to switch to the big model"
-REVERTED_TEXT = "switched to USB: this Wi-Fi uses the iOS device link's addresses"
+HELD_TEXT = "This Wi-Fi uses the iOS link's addresses. It resumes by itself once off it."
+READY_HINT_TEXT = "big model ready: MADS off/on to switch"
+NO_ANSWER_TEXT = "plugged in, no answer: open Jetlink on the host"
 NOT_INSTALLED_TEXT = "jetlink is not installed"
 
 # jetlink's Status.phase (jetlink.openpilot.status PHASES) -> the status card's title, one line; a phase jetlink adds
@@ -90,6 +87,10 @@ def jetlink_offered() -> bool:
 def status_lines(snap: Snapshot) -> tuple[str, str]:
   """(title, text) for the status card. Never an address: the link is named from the setting, not jetlink's
   transport, which names the iOS device's address."""
+  if snap.held == 'held':
+    return tr("held"), tr("iOS device, resumes\noff this Wi-Fi")
+  if snap.held == 'checking':
+    return tr("starting"), tr("iOS device, checking\nthe Wi-Fi")
   if snap.link == OFF:
     return tr("off"), tr("the small model drives")
   if snap.link == WIFI:
@@ -103,19 +104,24 @@ def status_lines(snap: Snapshot) -> tuple[str, str]:
   return title, f"{label}, {host}"
 
 
-def note_text(snap: Snapshot) -> str:
-  """The card after the status: that hardwared switched the link to usb, why the link cannot run (stripped of any
-  address by jetlink_ui), or what to do while the big model waits; '' for none."""
+def note_text(snap: Snapshot, unanswered: bool = False) -> str:
+  """The card after the status: why the iOS device link is held, why the link cannot run (stripped of any address by
+  jetlink_ui), that a host on the port has not been answered (`unanswered`: jetlink_ui.AnswerTimer says so), or what to
+  do while the big model waits; '' for none."""
   if snap.link not in (USB, IOS):
     return ""
-  if snap.reverted and snap.link == USB:
-    return tr(REVERTED_TEXT)
+  if snap.held == 'held':
+    return tr(HELD_TEXT)
+  if snap.held == 'checking':
+    return ""
   if snap.reason:
     return snap.reason
   if snap.status is None:
     return tr(NOT_INSTALLED_TEXT)
+  if unanswered:
+    return tr(NO_ANSWER_TEXT)
   if snap.phase == 'waiting':
-    return tr(WAITING_TEXT)
+    return tr(READY_HINT_TEXT)
   return ""
 
 
@@ -131,20 +137,18 @@ class IosLinkConfirmPage(NavScroller):
       GreyBigButton(tr("iOS device link"), tr("scroll to continue"), gui_app.texture("icons_mici/setup/warning.png", 64, 64)),
       GreyBigButton("", tr(IOS_APP_TEXT)),
       GreyBigButton("", tr(IOS_NETWORK_TEXT)),
-      GreyBigButton("", tr(IOS_REVERT_TEXT)),
+      GreyBigButton("", tr(IOS_WAIT_TEXT)),
       GreyBigButton("", tr(IOS_LOSS_TEXT)),
       accept,
     ])
 
 
 class JetlinkLinkPickerMici(NavScroller):
-  """Radio list of links, offroad-locked. The iOS device link needs its confirm page, and is refused while the Wi-Fi
-  clashes with it."""
+  """Radio list of links, offroad-locked. The iOS device link needs its confirm page."""
 
-  def __init__(self, params: Params, clash: Callable[[], bool] | None = None):
+  def __init__(self, params: Params):
     super().__init__()
     self._params = params
-    self._clash = clash if clash is not None else jetlink_hw.ios_link_clashes
     self.selected = read_link_choice(params)
     self._seen_link: int | None = None  # JetlinkLink as jetlink_ui's cache last had it, for follow()
 
@@ -172,8 +176,8 @@ class JetlinkLinkPickerMici(NavScroller):
     self._sync()
 
   def follow(self, link: int) -> None:
-    """Re-read the setting when jetlink_ui's cache sees JetlinkLink change while the panel is open (hardwared's revert
-    of the iOS device link to usb, an ssh write): one param read per change, none per frame. The cache only says when:
+    """Re-read the setting when jetlink_ui's cache sees JetlinkLink change while the panel is open (an ssh write): one
+    param read per change, none per frame. The cache only says when:
     the selection is the param's, so a tap the cache has not caught up with yet is never undone."""
     if link != self._seen_link:
       self._seen_link = link
@@ -183,33 +187,28 @@ class JetlinkLinkPickerMici(NavScroller):
     for link, option in self.options.items():
       option.set_checked(link == self.selected)
 
-  def _refuse_ios(self) -> bool:
-    if not self._clash():
-      return False
-    gui_app.push_widget(BigDialog(tr(CLASH_TITLE), tr(CLASH_TEXT)))
-    return True
-
   def _on_tap(self, link: int) -> None:
     if link == IOS and self.selected != IOS and ui_state.is_offroad():
-      if not self._refuse_ios():
-        gui_app.push_widget(IosLinkConfirmPage(lambda: self._select(IOS)))
+      gui_app.push_widget(IosLinkConfirmPage(lambda: self._select(IOS)))
       self._sync()  # BigToggle already flipped its own pill; nothing is selected until the confirm page says so
       return
     self._select(link)
 
   def _select(self, link: int) -> None:
-    # Re-checked here, not only via set_enabled: the car can start, or the Wi-Fi change, while the confirm page is open
-    if ui_state.is_offroad() and link in LINK_LABELS and not (link == IOS and self._refuse_ios()):
+    # Re-checked here, not only via set_enabled: the car can start while the confirm page is open
+    if ui_state.is_offroad() and link in LINK_LABELS:
       self._params.put(LINK_PARAM, int(link), block=True)
-      set_offroad_alert(REVERTED_ALERT, False)  # an explicit choice answers hardwared's note
       self.selected = link
     self._sync()
 
 
 class JetlinkLayoutMici(NavScroller):
-  def __init__(self, params: Params | None = None, clash: Callable[[], bool] | None = None):
+  def __init__(self, params: Params | None = None, clock: Callable[[], float] = time.monotonic):
     super().__init__()
     self._params = params if params is not None else Params()
+    self._clock = clock  # the frame time hint 2's timer counts on
+    self._answer = jetlink_ui.AnswerTimer()
+    self._unanswered = False
     self._shown: Snapshot | None = None
     icon = gui_app.texture("icons_mici/chestnut.png", 68, 40)
 
@@ -225,7 +224,7 @@ class JetlinkLayoutMici(NavScroller):
     self._model_card = GreyBigButton(tr("big model"), "")
     self._model_card.set_visible(lambda: bool(self._model_card.value))
 
-    picker = self.picker = JetlinkLinkPickerMici(self._params, clash)
+    picker = self.picker = JetlinkLinkPickerMici(self._params)
     self._link_btn = BigButton(tr("link"), tr(LINK_LABELS[picker.selected]), description=tr(LINK_DESC))
     self._link_btn.set_click_callback(lambda: gui_app.push_widget(picker))
     self._link_btn.set_enabled(lambda: ui_state.is_offroad())
@@ -235,7 +234,7 @@ class JetlinkLayoutMici(NavScroller):
 
   def show_event(self):
     super().show_event()
-    # mirror outside changes (hardwared's revert, ssh) each time the panel opens
+    # mirror outside changes (ssh) each time the panel opens
     if self.picker is not None:
       self.picker.refresh()
     self._shown = None
@@ -254,11 +253,13 @@ class JetlinkLayoutMici(NavScroller):
     label = tr(LINK_LABELS[self.picker.selected])
     if label != self._link_btn.value:
       self._link_btn.set_value(label)
-    if snap is self._shown:
+    unanswered = self._answer.update(snap, self._clock())
+    if snap is self._shown and unanswered == self._unanswered:
       return
     self._shown = snap
+    self._unanswered = unanswered
     title, text = status_lines(snap)
     self._status_card.set_text(title)
     self._status_card.set_value(text)
-    self._note_card.set_value(note_text(snap))
+    self._note_card.set_value(note_text(snap, unanswered))
     self._model_card.set_value((snap.model or "") if snap.status is not None else "")

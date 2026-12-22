@@ -231,8 +231,8 @@ class TestParams(AdapterTestCase):
   def test_every_jetlink_key_is_blocked_remotely_and_none_is_backed_up(self):
     declared = {k.decode() for k in Params().all_keys()}
     jetlinks = {k for k in declared if k.startswith(('Jetlink', 'Offroad_Jetlink'))}
-    # the choice, the effective key, progress, fetch, spec and both alerts (the old revert's is still declared)
-    self.assertEqual(len(jetlinks), 7, jetlinks)
+    # the choice, the effective key, progress, fetch, spec and the alert
+    self.assertEqual(len(jetlinks), 6, jetlinks)
     self.assertTrue(KEYS.effective in jetlinks)
     self.assertEqual(jetlink_adapter.REMOTE_BLOCKED, jetlinks)
     self.assertNotIn(KEYS.offroad, jetlink_adapter.REMOTE_BLOCKED)

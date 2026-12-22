@@ -26,11 +26,10 @@ from jetlink.transport.tcp import CABLE_ADDRESS
 
 from openpilot.common.params import Params
 from openpilot.common.test import OpenpilotTestCase
-from openpilot.selfdrive.ui.mici.widgets.dialog import BigDialog
 from openpilot.selfdrive.ui.sunnypilot import jetlink_ui
 from openpilot.selfdrive.ui.sunnypilot.jetlink_ui import IOS, LINK_OFF, OFF, USB, WIFI, Snapshot
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts import jetlink
-from openpilot.selfdrive.ui.sunnypilot.mici.layouts.jetlink import (LINK_LABELS, LINK_PARAM, REVERTED_ALERT, IosLinkConfirmPage, JetlinkLayoutMici,
+from openpilot.selfdrive.ui.sunnypilot.mici.layouts.jetlink import (LINK_LABELS, LINK_PARAM, IosLinkConfirmPage, JetlinkLayoutMici,
                                                                     jetlink_offered, read_link_choice)
 from openpilot.selfdrive.ui.ui_state import ChestnutState, ui_state
 from openpilot.sunnypilot import jetlink_adapter
@@ -40,8 +39,7 @@ from openpilot.system.ui.widgets.scroller import NavScroller
 _SIGNALS = (signal.SIGINT, signal.SIGTERM)
 MICI = jetlink_adapter.SUPPORTED_MODEL
 IOS_NET = ipaddress.ip_network(f'{CABLE_ADDRESS}/{jetlink_adapter.IOS_PREFIX}', strict=False)
-INSIDE = str(IOS_NET.network_address + 50)   # a Wi-Fi address on the iOS device link's network
-OUTSIDE = '192.0.2.10'                       # RFC 5737: on no network the link uses
+PEER = str(IOS_NET.network_address + 50)     # an address the iOS device link's peer would have: never shown
 DOTTED_QUAD = re.compile(r'\b\d{1,3}(\.\d{1,3}){3}\b')
 UI_DIR = Path(__file__).resolve().parents[3]
 
@@ -77,25 +75,20 @@ class JetlinkMiciTestCase(OpenpilotTestCase):
   def setUp(self):
     super().setUp()
     self.texture = mock.MagicMock(width=64, height=64)
-    self.wlan = OUTSIDE
     for target, attr, value in ((gui_app, "texture", self.texture), (gui_app, "font", mock.MagicMock()),
                                 (ui_state, "started", False), (ui_state, "chestnut_present", False),
                                 (jetlink_adapter, "_device_model", MICI), (jetlink_adapter, "_hooks", None)):
       self._patch(target, attr, value)
     self.push_widget = self._patch(gui_app, "push_widget", mock.MagicMock())
     self.cache = _FakeCache()
+    self.now = 1000.0  # the panel's frame clock, which hint 2 counts on
     self.addCleanup(jetlink_ui.set_cache, jetlink_ui.set_cache(self.cache))  # ty: ignore[invalid-argument-type]
     self.params = Params()
     self.params.put(LINK_PARAM, OFF, block=True)  # stored: unset is the iOS device link, the default
-    self.panel = JetlinkLayoutMici(self.params, clash=self.clash)
+    self.panel = JetlinkLayoutMici(self.params, clock=lambda: self.now)
     picker = self.panel.picker
     assert picker is not None  # a comma 4: the panel has its picker
     self.picker = picker
-
-  def clash(self) -> bool:
-    # the panel's predicate is hardwared's own, with this test's Wi-Fi address
-    from openpilot.sunnypilot.system.hardware.jetlink_hw import ios_link_clashes
-    return ios_link_clashes(lambda: self.wlan)
 
   def _patch(self, target, attr, value):
     patcher = mock.patch.object(target, attr, value)
@@ -118,9 +111,9 @@ class JetlinkMiciTestCase(OpenpilotTestCase):
 
 class TestPicker(JetlinkMiciTestCase):
   def test_labels_are_keyed_by_jetlinks_mode_index_and_wifi_is_never_offered(self):
-    self.assertEqual(LINK_LABELS, {OFF: "off", USB: "usb", IOS: "iOS device"})
-    self.assertEqual([jetlink_adapter.MODES[k] for k in LINK_LABELS], ['off', 'usb', 'ios'])
-    self.assertEqual(list(self.picker.options), [OFF, USB, IOS])
+    self.assertEqual(LINK_LABELS, {IOS: "iOS device", USB: "usb", OFF: "off"})
+    self.assertEqual([jetlink_adapter.MODES[k] for k in LINK_LABELS], ['ios', 'usb', 'off'])
+    self.assertEqual(list(self.picker.options), [IOS, USB, OFF])
     self.assertNotIn(WIFI, self.picker.options)
     self.assertFalse(any('wi' in label.lower() for label in LINK_LABELS.values()))
 
@@ -147,7 +140,7 @@ class TestPicker(JetlinkMiciTestCase):
     self.assertEqual(self.picker.selected, OFF)
 
   def test_show_event_picks_up_outside_writes(self):
-    self.params.put(LINK_PARAM, USB, block=True)  # hardwared's revert, or ssh
+    self.params.put(LINK_PARAM, USB, block=True)  # an ssh write
     self.picker.show_event()
     self.assertEqual(self.picker.selected, USB)
     self.assertEqual([k for k, opt in self.picker.options.items() if opt._checked], [USB])
@@ -165,7 +158,7 @@ class TestPicker(JetlinkMiciTestCase):
     self.panel.show_event()
     self.panel.sync_status()
     self.assertEqual((self.picker.selected, self.panel._link_btn.value), (IOS, "iOS device"))
-    self.params.put(LINK_PARAM, USB, block=True)  # hardwared's revert, with the panel open
+    self.params.put(LINK_PARAM, USB, block=True)  # an ssh write, with the panel open
     with mock.patch.object(jetlink, 'read_link_choice', wraps=jetlink.read_link_choice) as reads:
       for _ in range(3):  # frames before the cache's next read: no param read, nothing moves
         self.panel.sync_status()
@@ -202,8 +195,6 @@ class TestIosDeviceLink(JetlinkMiciTestCase):
   def setUp(self):
     super().setUp()
     self.tap(self.picker.options[USB])
-    set_alert = jetlink.set_offroad_alert
-    set_alert(REVERTED_ALERT, True)  # a revert's note, which an explicit choice answers
 
   def tap_ios(self):
     self.tap(self.picker.options[IOS])
@@ -218,15 +209,23 @@ class TestIosDeviceLink(JetlinkMiciTestCase):
 
   def test_the_confirm_page_says_what_the_link_does(self):
     texts = " ".join(f"{getattr(w, 'text', '')} {getattr(w, 'value', '')}" for w in self.tap_ios()._scroller.items).lower()
-    for words in ("on screen", "private network", "back to usb", "disengages"):
+    for words in ("on screen", "private network", "the link waits while parked and resumes once off it", "disengages"):
       self.assertTrue(words in texts, texts)
+    self.assertFalse("back to usb" in texts, texts)
 
-  def test_confirming_writes_ios_and_answers_the_revert_note(self):
-    self.assertIsNotNone(self.params.get(REVERTED_ALERT))
+  def test_confirming_writes_ios(self):
     self.tap_ios().on_confirm()
     self.assertEqual(self.link(), IOS)
     self.assertEqual(self.picker.selected, IOS)
-    self.assertIsNone(self.params.get(REVERTED_ALERT))
+
+  def test_ios_is_accepted_whatever_the_wifi_is(self):
+    # the old refusal on a clashing Wi-Fi is gone: hardwared holds the link off by itself, the choice stays the owner's
+    for attr in ('_refuse_ios', '_clash'):
+      self.assertFalse(hasattr(self.picker, attr), attr)
+    self.assertTrue(isinstance(self.tap_ios(), IosLinkConfirmPage))
+    self.push_widget.reset_mock()
+    self.picker._select(IOS)
+    self.assertEqual(self.link(), IOS)
 
   def test_car_started_while_the_confirm_page_is_open_writes_nothing(self):
     page = self.tap_ios()
@@ -234,23 +233,6 @@ class TestIosDeviceLink(JetlinkMiciTestCase):
     page.on_confirm()
     self.assertEqual(self.link(), USB)
     self.assertEqual(self.picker.selected, USB)
-    self.assertIsNotNone(self.params.get(REVERTED_ALERT))
-
-  def test_refused_on_a_wifi_that_clashes(self):
-    self.wlan = INSIDE
-    dialog = self.tap_ios()
-    self.assertIsInstance(dialog, BigDialog)
-    self.assertNotIsInstance(dialog, IosLinkConfirmPage)
-    self.assertEqual(self.link(), USB)
-    self.assertFalse(self.picker.options[IOS]._checked)
-
-  def test_a_clash_that_starts_while_the_confirm_page_is_open_writes_nothing(self):
-    page = self.tap_ios()
-    self.wlan = INSIDE
-    self.push_widget.reset_mock()
-    page.on_confirm()
-    self.assertEqual(self.link(), USB)
-    self.assertIsInstance(self.pushed(), BigDialog)
 
   def test_already_ios_needs_no_confirm(self):
     self.tap_ios().on_confirm()
@@ -283,10 +265,9 @@ class TestPanel(JetlinkMiciTestCase):
     self.panel.sync_status()
     return self.panel._status_card.text, self.panel._status_card.value, self.panel._note_card.value, self.panel._model_card.value
 
-  def running(self, st: Status, link: int = USB, reverted: bool = False, reason=None) -> Snapshot:
+  def running(self, st: Status, link: int = USB, reason=None) -> Snapshot:
     self.params.put(LINK_PARAM, link, block=True)
-    if reverted:
-      self.params.put(REVERTED_ALERT, {'text': 'x', 'severity': 0}, block=True)
+    self.params.put(jetlink_adapter.KEYS.effective, link, block=True)  # hardwared lets the choice run
     with mock.patch.object(jetlink_adapter, 'status', return_value=st), mock.patch.object(jetlink_adapter, 'reason', return_value=reason):
       return jetlink_ui.read_snapshot(self.params)
 
@@ -297,10 +278,54 @@ class TestPanel(JetlinkMiciTestCase):
     self.assertEqual(self.show(Snapshot(link=USB, reason="jetlink package too old for this build"))[2], "jetlink package too old for this build")
     self.assertEqual(self.show(self.running(status())), ("ready", "usb, host connected", "", "big model a"))
     self.assertEqual(self.show(self.running(status(mode='ios', running='ready'), link=IOS)),
-                     ("ready to switch", "iOS device, host connected", jetlink.WAITING_TEXT, "big model a"))
+                     ("ready to switch", "iOS device, host connected", jetlink.READY_HINT_TEXT, "big model a"))
+    held = self.show(Snapshot(link=IOS, holds_port=True, held='held'))
+    self.assertEqual(held[:3], ("held", "iOS device, resumes\noff this Wi-Fi", jetlink.HELD_TEXT))
+    self.assertEqual(held[3], "")
+    self.assertEqual(self.show(Snapshot(link=IOS, holds_port=True, held='checking')), ("starting", "iOS device, checking\nthe Wi-Fi", "", ""))
     self.assertEqual(self.show(self.running(status(present=False, running='joining')))[:3], ("connecting", "usb, no host", ""))
     self.assertEqual(self.show(self.running(status(), reason=jetlink_adapter.CUSTOM_MODEL))[:3],
                      ("unavailable", "usb, host connected", jetlink_adapter.CUSTOM_MODEL))
+
+  def unanswered_snapshot(self) -> Snapshot:
+    return self.running(status(mode='ios', transport='iOS over USB', running='none'), link=IOS)
+
+  def test_hint_two_after_twelve_seconds_without_a_peer(self):
+    s = self.unanswered_snapshot()
+    self.assertTrue(s.unanswered)
+    self.assertEqual(self.show(s)[2], "")
+    self.now += 12.0
+    self.panel.sync_status()   # the same snapshot object: the timer alone moves the card
+    self.assertEqual(self.panel._note_card.value, "")
+    self.now += 0.5
+    self.panel.sync_status()
+    self.assertEqual(self.panel._note_card.value, jetlink.NO_ANSWER_TEXT)
+    self.assertEqual(self.panel._note_card.value, "plugged in, no answer: open Jetlink on the host")
+    # a peer dials: the hint goes at once, and the timer starts over
+    dialed = self.running(status(mode='ios', transport=f'iOS over USB ({PEER})', running='none'), link=IOS)
+    self.assertEqual(self.show(dialed)[2], "")
+    self.now += 30.0
+    self.assertEqual(self.show(self.unanswered_snapshot())[2], "")
+
+  def test_hint_two_waits_for_the_host_and_not_the_panel(self):
+    # no host for a long while, then one is configured: 12 s from then, not from earlier
+    self.show(self.running(status(mode='ios', transport='iOS over USB', present=False), link=IOS))
+    self.now += 60.0
+    self.assertEqual(self.show(self.unanswered_snapshot())[2], "")
+    self.now += 12.5
+    self.panel.sync_status()
+    self.assertEqual(self.panel._note_card.value, jetlink.NO_ANSWER_TEXT)
+
+  def test_hint_two_never_beats_a_reason_or_a_hold(self):
+    s = self.running(status(mode='ios', transport='iOS over USB', running='none'), link=IOS, reason=jetlink_adapter.CUSTOM_MODEL)
+    self.show(s)
+    self.now += 60.0
+    self.panel.sync_status()
+    self.assertEqual(self.panel._note_card.value, jetlink_adapter.CUSTOM_MODEL)
+
+  def test_hint_one_is_the_waiting_state_next_to_its_text(self):
+    s = self.running(status(mode='ios', running='ready', transport=f'iOS over USB ({PEER})'), link=IOS)
+    self.assertEqual(self.show(s)[:3], ("ready to switch", "iOS device, host connected", "big model ready: MADS off/on to switch"))
 
   def test_the_note_card_comes_right_after_the_status(self):
     self.assertEqual(self.panel._scroller.items[:3], [self.panel._status_card, self.panel._note_card, self.panel._link_btn])
@@ -311,25 +336,32 @@ class TestPanel(JetlinkMiciTestCase):
   def test_fixed_texts_fit_their_cards(self):
     # a proxy for the font (about 23 characters a line at 36 px on a 476 px card; the previews are the real check): a
     # title of one line, two lines of text under a title, four without one. A longer text is cut off on the device
-    for title in (*jetlink.PHASE_LABELS.values(), jetlink.CLASH_TITLE, "unavailable", "big model"):
+    for title in (*jetlink.PHASE_LABELS.values(), "held", "starting", "unavailable", "big model"):
       self.assertLessEqual(len(title), 19, title)
-    for text in (jetlink.CLASH_TEXT, "the small model drives", "the Wi-Fi link is not supported", "iOS device, host connected"):
+    for text in ("the small model drives", "the Wi-Fi link is not supported", "iOS device, host connected"):
       self.assertLessEqual(len(text), 46, text)
-    for text in (jetlink.IOS_APP_TEXT, jetlink.IOS_NETWORK_TEXT, jetlink.IOS_REVERT_TEXT, jetlink.IOS_LOSS_TEXT, jetlink.DEVICE_ONLY_TEXT,
-                 jetlink.WAITING_TEXT, jetlink.REVERTED_TEXT, jetlink.NOT_INSTALLED_TEXT, jetlink_adapter.CUSTOM_MODEL):
-      self.assertLessEqual(len(text), 80, text)
+    # the held and checking cards break their own lines (a line is at most 23 characters)
+    for text in ("iOS device, resumes\noff this Wi-Fi", "iOS device, checking\nthe Wi-Fi"):
+      self.assertLessEqual(max(len(line) for line in text.split("\n")), 23, text)
+      self.assertLessEqual(len(text.split("\n")), 2, text)
+    for text in (jetlink.IOS_APP_TEXT, jetlink.IOS_NETWORK_TEXT, jetlink.IOS_WAIT_TEXT, jetlink.IOS_LOSS_TEXT, jetlink.DEVICE_ONLY_TEXT,
+                 jetlink.HELD_TEXT, jetlink.READY_HINT_TEXT, jetlink.NO_ANSWER_TEXT, jetlink.NOT_INSTALLED_TEXT, jetlink_adapter.CUSTOM_MODEL):
+      self.assertLessEqual(len(text), 92, text)  # four lines of about 23 (the previews are the real check)
 
   def test_every_phase_has_a_label(self):
     from jetlink.openpilot.status import PHASES
     self.assertEqual(set(jetlink.PHASE_LABELS), set(PHASES))
 
-  def test_the_revert_note(self):
-    note = self.show(self.running(status(), reverted=True))[2]
-    self.assertTrue("switched to USB" in note, note)
+  def test_the_default_link_text_names_ios_first_and_off_for_adb(self):
+    self.assertTrue("default" in jetlink.LINK_DESC and "pick off to use ADB" in jetlink.LINK_DESC, jetlink.LINK_DESC)
 
   def test_never_an_address(self):
-    peer = INSIDE
+    peer = PEER
     shown = self.show(self.running(status(mode='ios', transport=f"iOS over USB ({peer})"), link=IOS, reason=f"no reply from {peer}"))
+    self.assertTrue(all(peer not in text for text in shown), shown)
+    self.now += 60.0
+    self.panel.sync_status()
+    shown = (self.panel._status_card.text, self.panel._status_card.value, self.panel._note_card.value, self.panel._model_card.value)
     self.assertTrue(all(peer not in text for text in shown), shown)
 
   def test_cards_follow_the_snapshot_only_when_it_changes(self):
@@ -344,7 +376,7 @@ class TestPanel(JetlinkMiciTestCase):
 
   def test_no_picker_on_another_device(self):
     with mock.patch.object(jetlink_adapter, '_device_model', 'comma tici'):
-      panel = JetlinkLayoutMici(self.params, clash=self.clash)
+      panel = JetlinkLayoutMici(self.params)
     self.assertIsNone(panel.picker)
     self.assertEqual(len(panel._scroller.items), 1)
     self.assertTrue("comma 4 only" in panel._status_card.value, panel._status_card.value)
