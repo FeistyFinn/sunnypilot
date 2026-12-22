@@ -223,15 +223,15 @@ def _add(tot: dict, seg: dict) -> None:
 
 def _link_readout(records: list[dict]) -> dict:
   """The route's link-hold readout from its records (timeline order): `started_held` is True when the first link_state
-  (the iOS choice's decision, about 5 s after the onroad start) says the effective link was off (a mode string 'off' or
-  0), False when it was anything else, None when the route has none (an old route, or the link left off); `why` is
-  the latest link_held at or before that state (else the route's first), None when none was logged."""
+  (about 5 s after the onroad start) says held == 'held', i.e. the clash hold (hardwared's held() is 'held' exactly when
+  the choice is iOS and the effective link is off). A link the owner set off (choice off, or the refused 3) is not held,
+  nor is an undecided one (held 'checking'). None when the route has no link_state (an old route). `why` is the latest
+  link_held at or before that state (else the route's first), None when none was logged."""
   states = [r for r in records if r["event"] == "link_state"]
   if not states:
     return {"started_held": None, "why": None}
   first = states[0]
-  eff = first["data"].get("effective")
-  held = eff in ("off", 0) and eff is not False
+  held = first["data"].get("held") == "held"
   holds = [r for r in records if r["event"] == "link_held"]
   before = [r for r in holds if r["mono"] <= first["mono"]]
   pick = before[-1] if before else (holds[0] if holds else None)

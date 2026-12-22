@@ -212,15 +212,17 @@ class TestDecodeRoute(OpenpilotTestCase):
     assert "link holds 1 / releases 1; started held (wifi)" in text, text
 
   def test_link_hold_readout_not_held_and_absent(self):
-    rec = lambda eff, mono: {"event": "link_state", "mono": mono, "data": {"choice": "ios", "effective": eff, "wifi": "other"}}  # noqa: E731
-    self.assertEqual(je._link_readout([]), {"started_held": None, "why": None})
-    self.assertFalse(je._link_readout([rec("ios", 1)])["started_held"])
-    self.assertFalse(je._link_readout([rec(None, 1)])["started_held"])     # undecided is not held
-    self.assertTrue(je._link_readout([rec("off", 1)])["started_held"])
-    self.assertTrue(je._link_readout([rec(0, 1)])["started_held"])
-    self.assertIsNone(je._link_readout([rec("off", 1)])["why"])            # held with no link_held logged: why unknown
+    def rec(choice, eff, held, mono=1):
+      return {"event": "link_state", "mono": mono, "data": {"choice": choice, "effective": eff, "held": held, "wifi": "other"}}
     hold = lambda why, mono: {"event": "link_held", "mono": mono, "data": {"why": why}}  # noqa: E731
-    self.assertEqual(je._link_readout([hold("wifi", 0), rec("off", 5), hold("no_subnet", 9)])["why"], "wifi")
+    self.assertEqual(je._link_readout([]), {"started_held": None, "why": None})
+    self.assertFalse(je._link_readout([rec("ios", "ios", None)])["started_held"])
+    self.assertFalse(je._link_readout([rec("ios", None, "checking")])["started_held"])   # undecided is not held
+    self.assertFalse(je._link_readout([rec("off", "off", None)])["started_held"])        # the owner's own off is not a hold
+    self.assertFalse(je._link_readout([rec("wifi", "off", None)])["started_held"])       # nor the refused choice 3
+    self.assertTrue(je._link_readout([rec("ios", "off", "held")])["started_held"])
+    self.assertIsNone(je._link_readout([rec("ios", "off", "held")])["why"])              # held with no link_held logged
+    self.assertEqual(je._link_readout([hold("wifi", 0), rec("ios", "off", "held", 5), hold("no_subnet", 9)])["why"], "wifi")
 
   def test_no_jetlink_line_goes_missing(self, tmp_path):
     # jetlink's own exception when it cannot load at all: no "jetlink: " prefix, a traceback in exc_info
