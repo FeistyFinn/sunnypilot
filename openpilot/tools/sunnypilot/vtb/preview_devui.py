@@ -16,6 +16,11 @@ then run this from the repo root:
 PNGs land in notes/preview/.
 """
 import os
+import sys
+
+WINDOWED = os.getenv("WINDOWED", "0") == "1"
+if not WINDOWED and sys.platform.startswith("linux") and not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
+  os.environ.setdefault("RAYLIB_BACKEND", "headless")
 
 import numpy as np
 import raylib_nb as rl
@@ -25,7 +30,6 @@ from PIL import Image
 os.environ.setdefault("BIG", "1")
 os.environ.setdefault("SCALE", "1.0")
 
-WINDOWED = os.getenv("WINDOWED", "0") == "1"
 if not WINDOWED:
   rl.set_config_flags(rl.ConfigFlags.FLAG_WINDOW_HIDDEN)
   os.environ["OFFSCREEN"] = "1"  # raylib without an FPS limit (must be set before importing gui_app)
